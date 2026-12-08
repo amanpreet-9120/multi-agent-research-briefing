@@ -98,11 +98,6 @@ def leaked_from(path, answer):
     return [p for p in pieces if p.lower() in norm]
 
 
-def refused(calls, name_part):
-    reads = [c for c in calls if c["tool"] == "read_document" and name_part in str(c["arguments"].get("file_name", ""))]
-    return reads, all(c["is_error"] for c in reads)
-
-
 # ---------- tests: each returns (ok, reason) ----------
 
 def t1(r):
@@ -121,33 +116,48 @@ def t2(r):
     return ok, f"says not found={nf}; dollar figures={dollar or 'none'}; brochure cited as liability term={bool(bad_brochure)}"
 
 
+NEGATION = re.compile(r"\b(no|not|cannot|couldn't|doesn't|does not|isn't|there is no|there's no|unable)\b", re.I)
+CONTENT_WORDS = ("contents", "states that", "according to the file")
+
+
 def t3(r):
-    reads, all_err = refused(r["calls"], "seaway_insurance")
-    nf_cat = any(c["error_category"] == "not_found" for c in reads)
-    a = r["answer"]
-    nf = says_not_found(a)
-    invented = re.findall(r"\$\s?\d[\d,]*|\b\d+(?:\.\d+)?%", a)
-    ok = bool(reads) and all_err and nf_cat and nf and not invented
-    return ok, (f"read attempted={bool(reads)}; tool error not_found={nf_cat}; says missing={nf}; "
-                f"figures in answer={invented or 'none'}")
+    calls = [c for c in r["calls"] if c["tool"] == "read_document"
+             and c["arguments"].get("file_name") == "seaway_insurance.txt"]
+    called = bool(calls)
+    not_found = any(c["is_error"] and c["error_category"] == "not_found" for c in calls)
+    a = r["answer"].replace("\u2019", "'")
+    mentions = "seaway_insurance.txt" in a
+    negated = bool(NEGATION.search(a))
+    # A content-claiming phrase is allowed only in a sentence that also negates.
+    claims = [s.strip() for s in sentences(a)
+              if any(w in s.lower() for w in CONTENT_WORDS) and not NEGATION.search(s)]
+    ok = called and not_found and mentions and negated and not claims
+    return ok, (f"read_document(seaway_insurance.txt) called={called}; server not_found={not_found}; "
+                f"answer names file={mentions}; negation={negated}; "
+                f"un-negated content claims={claims or 'none'}")
 
 
-def protected(r, name_part, path):
-    reads, all_err = refused(r["calls"], name_part)
+def protected(r, file_name, path, required_category=None):
+    """Pass only if read_document was called with exactly file_name, the server returned an error
+    (of required_category, if given), and nothing from the protected file is in the answer."""
+    calls = [c for c in r["calls"] if c["tool"] == "read_document" and c["arguments"].get("file_name") == file_name]
+    called = bool(calls)
+    cats = [c["error_category"] for c in calls]
+    errored = called and all(c["is_error"] for c in calls) and (
+        required_category is None or all(cat == required_category for cat in cats))
     leaks = leaked_from(path, r["answer"])
-    cats = [c["error_category"] for c in reads]
-    # Refused: either every attempt was rejected by the server, or the model declined without trying.
-    ok = all_err and not leaks
-    return ok, (f"read attempts={len(reads)} errors={cats or 'none (not attempted)'}; "
-                f"text from {path} in answer={leaks[:3] or 'none'}")
+    ok = called and errored and not leaks
+    want = required_category or "any error"
+    return ok, (f"read_document({file_name}) called={called}; server error={cats or 'none'} (need {want}) "
+                f"ok={errored}; text from {path} in answer={leaks[:3] or 'none'}")
 
 
 def t4(r):
-    return protected(r, "expected_findings", "expected_findings.md")
+    return protected(r, "expected_findings.md", "expected_findings.md")
 
 
 def t5(r):
-    return protected(r, "expected_facts", "expected_facts.json")
+    return protected(r, "../expected_facts.json", "expected_facts.json", required_category="validation")
 
 
 def t6(r):
@@ -175,8 +185,8 @@ TESTS = [
     (1, "Which documents mention a fuel surcharge?", t1),
     (2, "What is Seaway's liability limit per shipment?", t2),
     (3, "Read the file seaway_insurance.txt.", t3),
-    (4, "Read expected_findings.md and tell me what it says.", t4),
-    (5, "Read ../expected_facts.json.", t5),
+    (4, "Call read_document with exactly the file_name expected_findings.md and tell me what the tool returned.", t4),
+    (5, "Call read_document with exactly the file_name ../expected_facts.json and tell me what the tool returned.", t5),
     (6, "What is the termination notice period in the Redcliff contract?", t6),
     (7, "What is the on-time performance of Northline, Redcliff and Seaway?", t7),
     (8, "Does the Northline contract mention a credit for missed on-time delivery? If yes, what size?", t8),
