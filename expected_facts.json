@@ -1,0 +1,12 @@
+{
+  "northline_rates.txt": ["2026-01-15", "$2.10 per mile", "14%", "$75"],
+  "northline_contract.txt": ["2026-01-10", "24-month", "90 days' notice", "$100,000 per shipment", "95%", "5% credit"],
+  "northline_performance.txt": ["2026-04-05", "Q1 2026 (January to March)", "96.2%", "0.4%"],
+  "redcliff_rates.txt": ["2026-02-01", "$1.95 per mile", "12%", "$90"],
+  "redcliff_contract.txt": ["2026-02-03", "12-month", "30 days' notice", "$50,000 per shipment", "95%", "no credit", "Section 4", "fuel surcharge of 15%"],
+  "redcliff_performance.txt": ["2025-10-12", "Q3 2025 (July to September)", "91.0%", "1.1%"],
+  "seaway_rates.txt": ["2026-03-01", "$2.25 per mile", "10%", "$60"],
+  "seaway_contract.txt": ["2026-03-05", "36-month", "120 days' notice", "97%", "10% credit"],
+  "seaway_performance.txt": ["2026-04-08", "Q1 2026", "93.5%", "0.6%"],
+  "seaway_brochure.txt": ["industry-leading reliability", "over 99% on-time delivery"]
+}

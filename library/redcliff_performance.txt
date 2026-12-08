@@ -1,0 +1,25 @@
+REDCLIFF LOGISTICS
+Service Performance Report
+Issued: 2025-10-12
+Period covered: Q3 2025 (July to September)
+
+Account: Bramblewood Home Products
+
+Overview
+This report summarises Redcliff Logistics' service to Bramblewood Home Products for the period covered. Data comes from our transport management system and from signed delivery receipts.
+
+Results for the period
+On-time delivery: 91.0%
+Damage rate: 1.1%
+Total shipments: 287
+
+Discussion
+On-time delivery was below our internal target for the period. The main causes were a shortage of drivers on the Southeast lanes in July and congestion at two consignee warehouses in August, where unloading appointments were frequently delayed. We added four drivers to the regional pool in September, and on-time performance for that month alone was higher than in July and August.
+
+The damage rate was affected by a single incident in August in which a load shifted during transit. We have since introduced additional load bar checks before departure.
+
+How we measure
+A delivery is on time when it arrives on the scheduled delivery date. Damage rate is calculated as damaged shipments divided by total shipments for the period.
+
+Contact
+For questions about this report, please contact your Redcliff account representative.
