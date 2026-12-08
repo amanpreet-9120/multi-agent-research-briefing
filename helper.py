@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Research helper: reads ONE carrier's documents from library/ and returns findings.
 
-Usage: python3 helper.py <carrier>   (carrier: northline, redcliff, seaway)
+Usage: python3 helper.py <carrier> [--mcp]   (carrier: northline, redcliff, seaway)
+
+Default (file) mode puts the documents in the prompt. --mcp mode gives the model only the
+sources MCP server (mcp_sources.json) and it must fetch the documents through its tools.
 
 The model (`claude -p`) sees only the carrier's documents, passed in the prompt.
 """
@@ -55,9 +58,18 @@ SCHEMA = {
     "additionalProperties": False,
 }
 
-INSTRUCTIONS = """You are a research assistant extracting facts about one freight carrier.
+FILE_HEADER = """You are a research assistant extracting facts about one freight carrier.
 You know NOTHING except the documents below. Each document is marked with its file name.
+"""
 
+MCP_HEADER = """You are a research assistant extracting facts about ONE freight carrier: {carrier}.
+You know NOTHING about this carrier except what you read through the "sources" tools.
+The documents are NOT in this prompt. Use list_documents (with carrier "{carrier}") to find
+which documents exist, then read_document and/or search_documents to fetch what you need.
+Only use documents whose carrier is "{carrier}". Read every one of them before answering.
+"""
+
+SHARED = """
 Topics to look for:
 {topics}
 
@@ -77,10 +89,19 @@ Rules:
    if it is missed) go in ONE finding, not two: put both in the value, and quote the clause as evidence.
 6. If a marketing claim states a figure for one of the topics above (for example an on-time
    percentage), return it under "marketing claims" AND as a separate finding under that topic.
+"""
 
+INSTRUCTIONS = FILE_HEADER + SHARED + """
 DOCUMENTS:
 {documents}
 """
+
+MCP_INSTRUCTIONS = MCP_HEADER + SHARED + """
+When you have read the documents, give your final answer in the required findings format.
+"""
+
+MCP_CONFIG = ROOT / "mcp_sources.json"
+MCP_TOOLS = ["mcp__sources__list_documents", "mcp__sources__read_document", "mcp__sources__search_documents"]
 
 
 def load_documents(carrier):
@@ -114,7 +135,57 @@ def call_claude(prompt):
     structured = result.get("structured_output")
     if not structured:
         sys.exit(f"No structured_output in response:\n{proc.stdout[:2000]}")
-    return structured["findings"]
+    return structured["findings"], _meta(result)
+
+
+def _meta(result):
+    return {
+        "turns": result.get("num_turns"),
+        "cost_usd": result.get("total_cost_usd"),
+        "seconds": round((result.get("duration_ms") or 0) / 1000, 1),
+    }
+
+
+def build_mcp_prompt(carrier):
+    topics = "\n".join(f"- {t}" for t in TOPICS)
+    return MCP_INSTRUCTIONS.format(carrier=carrier, topics=topics)
+
+
+def call_claude_mcp(prompt):
+    """Model fetches documents itself through the sources MCP server. Returns findings, tool calls, meta."""
+    env = {**os.environ, "CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1"}
+    cmd = [
+        "claude", "-p",
+        "--mcp-config", str(MCP_CONFIG),
+        "--strict-mcp-config",
+        "--tools", "",
+        "--allowedTools", *MCP_TOOLS,
+        "--output-format", "stream-json", "--verbose",
+        "--max-turns", "15",
+        "--json-schema", json.dumps(SCHEMA),
+    ]
+    proc = subprocess.run(cmd, input=prompt, capture_output=True, text=True, env=env, timeout=900)
+    tool_calls, result = [], None
+    for line in proc.stdout.splitlines():
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if event.get("type") == "assistant":
+            for block in event.get("message", {}).get("content", []):
+                # StructuredOutput is how the final answer is delivered, not a lookup: not recorded.
+                if block.get("type") == "tool_use" and block.get("name") != "StructuredOutput":
+                    tool_calls.append({"tool": block["name"].removeprefix("mcp__sources__"),
+                                       "arguments": block.get("input", {})})
+        elif event.get("type") == "result":
+            result = event
+    if result is None:
+        sys.exit(f"claude failed ({proc.returncode}), no result event:\n{proc.stderr[-2000:]}")
+    structured = result.get("structured_output")
+    if result.get("is_error") or not structured:
+        sys.exit(f"claude returned no findings (subtype={result.get('subtype')}, "
+                 f"turns={result.get('num_turns')}):\n{json.dumps(result)[:2000]}")
+    return structured["findings"], tool_calls, _meta(result)
 
 
 def verify(findings, docs):
@@ -143,28 +214,51 @@ def print_table(findings):
 
 
 def main():
-    if len(sys.argv) != 2 or sys.argv[1] not in CARRIERS:
-        sys.exit(f"Usage: python3 helper.py <{'|'.join(CARRIERS)}>")
-    carrier = sys.argv[1]
+    args = sys.argv[1:]
+    mcp_mode = "--mcp" in args
+    args = [a for a in args if a != "--mcp"]
+    if len(args) != 1 or args[0] not in CARRIERS:
+        sys.exit(f"Usage: python3 helper.py <{'|'.join(CARRIERS)}> [--mcp]")
+    carrier = args[0]
 
+    # The carrier's files are always loaded by code: in file mode they go in the prompt,
+    # in --mcp mode they are used only for the word-for-word evidence check.
     docs = load_documents(carrier)
-    findings = call_claude(build_prompt(docs))
+    tool_calls = None
+    if mcp_mode:
+        findings, tool_calls, meta = call_claude_mcp(build_mcp_prompt(carrier))
+    else:
+        findings, meta = call_claude(build_prompt(docs))
     warnings = verify(findings, docs)
 
     RUNS.mkdir(exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    out = RUNS / f"{stamp}-{carrier}.json"
-    out.write_text(json.dumps({
+    out = RUNS / f"{stamp}-{carrier}{'-mcp' if mcp_mode else ''}.json"
+    record = {
         "carrier": carrier,
+        "mode": "mcp" if mcp_mode else "file",
         "timestamp": stamp,
-        "files_read": list(docs),
+        "files_read": list(docs) if not mcp_mode else sorted(
+            {c["arguments"].get("file_name") for c in tool_calls if c["tool"] == "read_document"} - {None}),
         "findings": findings,
         "warnings": warnings,
-    }, indent=2))
+        **meta,
+    }
+    if mcp_mode:
+        record["tool_calls"] = tool_calls
+    out.write_text(json.dumps(record, indent=2))
 
-    print(f"Carrier: {carrier}  files: {', '.join(docs)}")
+    if mcp_mode:
+        print(f"Carrier: {carrier}  mode: mcp  documents read via tools: {', '.join(record['files_read']) or 'none'}")
+    else:
+        print(f"Carrier: {carrier}  files: {', '.join(docs)}")
     print_table(findings)
     print()
+    if mcp_mode:
+        print("Tool calls (in order):")
+        for i, c in enumerate(tool_calls, 1):
+            print(f"  {i:>2}. {c['tool']}({json.dumps(c['arguments'])})")
+        print(f"Turns: {meta['turns']}  Cost: ${meta['cost_usd']:.4f}  Seconds: {meta['seconds']}")
     if warnings:
         for w in warnings:
             print(f"WARNING: {w}")
