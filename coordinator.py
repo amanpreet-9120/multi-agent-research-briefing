@@ -51,6 +51,10 @@ Rules:
    its findings are missing and why. Do not hide or skip it.
 10. Findings marked "verified": false had evidence that could not be matched to the source file;
     flag any such figure as unverified wherever you use it.
+11. "comparability" is a list worked out in code. Under "Things that cannot be compared", list EVERY
+    comparability entry, one item each, giving its topic, its reason, and each carrier with its
+    period_covered and source_file exactly as in the list (write "no period stated" for a null period).
+    Do not drop, merge or reword these entries. Keep the rest of that section's content as well.
 
 MERGED FINDINGS:
 {merged}
@@ -99,6 +103,7 @@ def merge(results):
                 "evidence": f.get("evidence"),
                 "source_file": f.get("source_file"),
                 "document_date": f.get("document_date"),
+                "period_covered": f.get("period_covered"),
                 "verified": f.get("verified"),
             }
             by_topic.setdefault(f["topic"], {}).setdefault(carrier, []).append(entry)
@@ -124,7 +129,7 @@ def merge(results):
                                 "document_date": e["document_date"]} for e in stated],
                 })
 
-    return {
+    merged = {
         "carriers_requested": list(CARRIERS),
         "carriers_succeeded": carriers_ok,
         "failed_carriers": failed,
@@ -133,6 +138,53 @@ def merge(results):
         "conflicts_detected": conflicts,
         "findings_by_topic": by_topic,
     }
+    merged["comparability"] = comparability(merged)
+    return merged
+
+
+PERIOD_TOPICS = ("on-time performance", "damage rate")
+
+
+def comparability(merged):
+    """Decide in code which performance figures cannot be compared across carriers.
+
+    For each PERIOD_TOPIC:
+      * figures with period_covered null (e.g. a brochure claim) -> "no period stated", never compared;
+      * carriers that succeeded but have no performance-document figure -> "no performance finding";
+      * if the performance-document periods are not all the same -> one "periods differ" entry.
+    Failed carriers are left out here; they are reported under failed_carriers.
+    """
+    entries = []
+    by_topic = merged["findings_by_topic"]
+    for topic in PERIOD_TOPICS:
+        per_carrier = by_topic.get(topic, {})
+        compared, missing = [], []
+        for carrier in merged["carriers_succeeded"]:
+            stated = [e for e in per_carrier.get(carrier, []) if e.get("value") is not None]
+            for e in stated:
+                if e.get("period_covered") is None:
+                    entries.append({
+                        "topic": topic,
+                        "reason": "no period stated",
+                        "carriers": [{"carrier": carrier, "value": e["value"], "period_covered": None,
+                                      "source_file": e.get("source_file")}],
+                    })
+            perf = [e for e in stated if (e.get("source_file") or "").endswith("_performance.txt")
+                    and e.get("period_covered") is not None]
+            if not perf:
+                missing.append(carrier)
+            compared += [{"carrier": carrier, "value": e["value"], "period_covered": e["period_covered"],
+                          "source_file": e["source_file"]} for e in perf]
+        if missing:
+            entries.append({
+                "topic": topic,
+                "reason": "no performance finding",
+                "carriers": [{"carrier": c, "value": None, "period_covered": None, "source_file": None}
+                             for c in missing],
+            })
+        if len({c["period_covered"] for c in compared}) > 1:
+            entries.append({"topic": topic, "reason": "periods differ", "carriers": compared})
+    return entries
 
 
 def write_briefing(merged):

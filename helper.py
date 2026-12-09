@@ -10,6 +10,7 @@ The model (`claude -p`) sees only the carrier's documents, passed in the prompt.
 """
 import json
 import os
+import re
 import subprocess
 import sys
 from datetime import datetime
@@ -26,6 +27,7 @@ TOPICS = [
     "liftgate fee",
     "contract term",
     "contract effective date",
+    "rate schedule effective date",
     "termination notice",
     "liability limit per shipment",
     "on-time guarantee",
@@ -48,8 +50,9 @@ SCHEMA = {
                     "evidence": {"type": ["string", "null"]},
                     "source_file": {"type": ["string", "null"]},
                     "document_date": {"type": ["string", "null"]},
+                    "period_covered": {"type": ["string", "null"]},
                 },
-                "required": ["topic", "value", "evidence", "source_file", "document_date"],
+                "required": ["topic", "value", "evidence", "source_file", "document_date", "period_covered"],
                 "additionalProperties": False,
             },
         }
@@ -73,10 +76,12 @@ SHARED = """
 Topics to look for:
 {topics}
 
-For each finding return: topic, value, evidence, source_file, document_date.
+For each finding return: topic, value, evidence, source_file, document_date, period_covered.
 - evidence: an EXACT quote copied character-for-character from the document (no paraphrase, no ellipsis).
 - source_file: the file name the quote comes from.
 - document_date: the date printed in that document, exactly as written, or null if the document is undated.
+- period_covered: the period the figure covers, written exactly as the document states it
+  (for example "Q1 2026 (January to March)"), or null.
 
 Rules:
 1. Use only what the documents state. Never fill a gap from general knowledge or assumptions.
@@ -89,6 +94,15 @@ Rules:
    if it is missed) go in ONE finding, not two: put both in the value, and quote the clause as evidence.
 6. If a marketing claim states a figure for one of the topics above (for example an on-time
    percentage), return it under "marketing claims" AND as a separate finding under that topic.
+7. period_covered is the period the figure COVERS, not the date the document was issued or signed.
+   Never work it out from the issue date or any other date.
+8. Only performance figures (on-time performance, damage rate) and marketing figures get a
+   period_covered. Rates and contract terms always have period_covered null. If the document states
+   no period for the figure, period_covered is null. Do not guess a period for a marketing claim.
+9. Keep document_date as the date printed on the document; it is separate from period_covered.
+10. "contract effective date" comes ONLY from a contract document. A rate schedule's own effective
+   date is not a contract effective date: never return it under "contract effective date"; return it
+   under "rate schedule effective date" instead.
 """
 
 INSTRUCTIONS = FILE_HEADER + SHARED + """
@@ -188,23 +202,38 @@ def call_claude_mcp(prompt):
     return structured["findings"], tool_calls, _meta(result)
 
 
+def _squash(text):
+    return " ".join(text.lower().split())
+
+
+def period_in_source(period, source_text):
+    """Period text appears in the source, ignoring case/whitespace, with or without its (...) part."""
+    src = _squash(source_text)
+    full = _squash(period)
+    short = _squash(re.sub(r"\s*\([^)]*\)", "", period))
+    return bool(full) and (full in src or (bool(short) and short in src))
+
+
 def verify(findings, docs):
     warnings = []
     for f in findings:
-        ev, src = f.get("evidence"), f.get("source_file")
+        ev, src, period = f.get("evidence"), f.get("source_file"), f.get("period_covered")
         if ev is None:
             f["verified"] = None  # gap finding: nothing to verify
-            continue
-        ok = src in docs and ev in docs[src]
-        f["verified"] = ok
-        if not ok:
-            warnings.append(f"UNVERIFIED [{f['topic']}] in {src}: {ev!r}")
+        else:
+            f["verified"] = src in docs and ev in docs[src]
+            if not f["verified"]:
+                warnings.append(f"UNVERIFIED [{f['topic']}] in {src}: {ev!r}")
+        if period is not None and not (src in docs and period_in_source(period, docs[src])):
+            f["verified"] = False
+            warnings.append(f"UNVERIFIED PERIOD [{f['topic']}] in {src}: period_covered {period!r} not in source")
     return warnings
 
 
 def print_table(findings):
-    rows = [(f["topic"], str(f["value"]), str(f["source_file"])) for f in findings]
-    headers = ("topic", "value", "source_file")
+    rows = [(f["topic"], str(f["value"]), str(f["source_file"]), str(f.get("period_covered")))
+            for f in findings]
+    headers = ("topic", "value", "source_file", "period_covered")
     widths = [max(len(h), *(len(r[i]) for r in rows)) for i, h in enumerate(headers)]
     line = "  ".join(h.ljust(w) for h, w in zip(headers, widths))
     print(line)
