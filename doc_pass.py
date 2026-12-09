@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """Per-document pass: one `claude -p` call per carrier document in library/, run in parallel.
 
-Usage: python3 doc_pass.py
+Usage: python3 doc_pass.py                 (new run: runs/<run_id>/ with manifest.json and docs/)
+       python3 doc_pass.py --resume RUN_ID  (finish a run: skip done + unchanged documents)
 
 Each call sees exactly ONE document. Settings match helper.py file mode. The rule text is
 reused from helper.py (helper.RULES), not copied. Topics a document does not cover produce no
 finding at all: gaps are found later by code, not by this pass.
 """
+import argparse
+import hashlib
 import json
 import os
 import subprocess
@@ -17,6 +20,10 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 
 import helper
+
+# Where documents are read from and runs are written to. Tests point these at a temp folder.
+LIBRARY_DIR = helper.LIBRARY
+RUNS_DIR = helper.RUNS
 
 CARRIERS = helper.CARRIERS
 DOC_TYPES = ("rates", "contract", "performance", "brochure")
@@ -46,7 +53,7 @@ DOC_RULES = [
 def library_documents():
     """File names of the 10 carrier documents only: <carrier>_<type>.txt in library/."""
     names = []
-    for p in sorted(helper.LIBRARY.iterdir()):
+    for p in sorted(LIBRARY_DIR.iterdir()):
         carrier, _, doc_type = p.stem.partition("_")
         if p.is_file() and p.suffix == ".txt" and carrier in CARRIERS and doc_type in DOC_TYPES:
             names.append(p.name)
@@ -79,14 +86,25 @@ _fault_lock = threading.Lock()
 _fault_calls = {}
 
 
-def _injected_fault(file_name):
-    """Testing seam: FAULT_INJECT="file:kind[:n],..." makes the first n calls for that file fail.
-    Read ONLY here, inside call_document. Does nothing when the variable is not set."""
+def _fault_items():
+    """Testing seam: parse FAULT_INJECT. The ONLY place the variable is read. Empty when unset.
+    Items: "file:kind[:n]" (per-document faults) and "crash_after:N" (stop the process)."""
     spec = os.environ.get("FAULT_INJECT")
-    if not spec:
-        return None
-    for item in spec.split(","):
-        parts = item.strip().split(":")
+    return [item.strip().split(":") for item in spec.split(",") if item.strip()] if spec else []
+
+
+def _crash_after_check(finished_count):
+    """Testing seam: with FAULT_INJECT "crash_after:N", stop the process abruptly once N documents
+    have finished and been saved. Does nothing when the variable is not set."""
+    for parts in _fault_items():
+        if parts[0] == "crash_after" and len(parts) == 2 and finished_count >= int(parts[1]):
+            sys.stdout.flush()
+            os._exit(17)
+
+
+def _injected_fault(file_name):
+    """Testing seam: "file:kind[:n]" makes the first n calls for that file fail (inside call_document)."""
+    for parts in _fault_items():
         if len(parts) < 2 or parts[0] != file_name:
             continue
         kind = parts[1]
@@ -209,7 +227,7 @@ def run_one(name):
                 "attempts": attempts, "message": message, "partial": partial or [], **extra}
 
     try:
-        text = (helper.LIBRARY / name).read_text(encoding="utf-8")
+        text = (LIBRARY_DIR / name).read_text(encoding="utf-8")
         if not text.strip():
             raise Failure("business", f"{name} is empty")
     except Failure as f:
@@ -284,39 +302,192 @@ def print_table(findings):
         print("  " + "  ".join(c.ljust(w) for c, w in zip(r, widths)))
 
 
-def run(save=True):
-    """Run the per-document pass; save runs/<ts>-docpass.json unless save=False. Returns (record, path)."""
+# ---------------------------------------------------------------------------
+# Manifest and resume.
+# ---------------------------------------------------------------------------
+
+DONE = ("ok", "retried_ok")
+
+
+class ManifestError(Exception):
+    """A manifest that is missing or unreadable. Reported in plain words, exit code 2."""
+
+
+def now():
+    return datetime.now().isoformat(timespec="seconds")
+
+
+def sha256_of(name):
+    try:
+        return hashlib.sha256((LIBRARY_DIR / name).read_bytes()).hexdigest()
+    except OSError:
+        return None
+
+
+def atomic_write_json(path, data):
+    """Write to a temporary file in the same folder, flush to disk, then rename over the target."""
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+
+
+def run_dir(run_id):
+    return RUNS_DIR / run_id
+
+
+def load_manifest(run_id):
+    path = run_dir(run_id) / "manifest.json"
+    if not path.exists():
+        raise ManifestError(f"Cannot resume run {run_id}: there is no manifest at {path}. "
+                            f"Check the run id, or start a new run with: python3 doc_pass.py")
+    try:
+        m = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as e:
+        raise ManifestError(f"Cannot resume run {run_id}: the manifest at {path} is corrupted and cannot be "
+                            f"read ({type(e).__name__}: {e}). It has not been changed or deleted. "
+                            f"Inspect or restore it, or start a new run with: python3 doc_pass.py")
+    ok = (isinstance(m, dict) and m.get("run_id") == run_id and isinstance(m.get("library"), dict)
+          and isinstance(m.get("documents"), dict)
+          and all(isinstance(d, dict) and d.get("status") in ("pending", "ok", "retried_ok", "failed")
+                  for d in m["documents"].values()))
+    if not ok:
+        raise ManifestError(f"Cannot resume run {run_id}: the manifest at {path} is corrupted (it is valid JSON "
+                            f"but missing run_id, library or documents, or has an unknown status). It has not "
+                            f"been changed or deleted. Start a new run with: python3 doc_pass.py")
+    return m
+
+
+def load_saved_result(run_id, entry):
+    try:
+        return json.loads((run_dir(run_id) / entry["result_path"]).read_text(encoding="utf-8"))["result"]
+    except (OSError, KeyError, TypeError, json.JSONDecodeError):
+        return None
+
+
+def run(save=True, resume_id=None):
+    """Run (or resume) the per-document pass. Returns (record, path of the final docpass JSON).
+    save=False: no files at all (used by tests of the retry logic)."""
     with _fault_lock:
         _fault_calls.clear()
-    docs = library_documents()
-    if len(docs) != 10:
-        print(f"note: expected 10 carrier documents, found {len(docs)}", file=sys.stderr)
+    library = library_documents()
+    if len(library) != 10:
+        print(f"note: expected 10 carrier documents, found {len(library)}", file=sys.stderr)
+
+    skipped, to_run = [], list(library)
+    if resume_id:
+        run_id = resume_id
+        manifest = load_manifest(run_id)
+        part = len(manifest.get("parts", []))
+        to_run = []
+        for name in sorted(set(library) | set(manifest["documents"])):
+            entry = manifest["documents"].get(name)
+            current = sha256_of(name)
+            if entry and entry["status"] in DONE and current == manifest["library"].get(name):
+                if load_saved_result(run_id, entry) is not None:
+                    skipped.append(name)
+                    continue
+                print(f"{name}: saved result missing or unreadable: re-running")
+            elif entry and entry["status"] in DONE:
+                print(f"{name}: changed since the first run: re-running")
+            to_run.append(name)
+        for name in to_run:
+            manifest["library"][name] = sha256_of(name)
+            manifest["documents"][name] = {**manifest["documents"].get(name, {}), "status": "pending",
+                                           "finished": None}
+        manifest.setdefault("parts", []).append({"kind": "resume", "started": now(),
+                                                 "skipped": skipped, "rerun": to_run})
+        if not to_run:
+            print(f"nothing to re-run: all {len(skipped)} documents are done and unchanged; no model calls made")
+    else:
+        run_id = datetime.now().strftime("%Y%m%d-%H%M%S")
+        part = 0
+        manifest = {
+            "run_id": run_id, "started": now(),
+            "library": {name: sha256_of(name) for name in library},
+            "documents": {name: {"status": "pending", "attempts": 0, "finished": None, "result_path": None,
+                                 "failure": None, "part": None} for name in library},
+            "parts": [{"kind": "initial", "started": now()}],
+        }
+
+    folder = run_dir(run_id)
+    if save:
+        (folder / "docs").mkdir(parents=True, exist_ok=True)
+        atomic_write_json(folder / "manifest.json", manifest)
+
+    lock, finished = threading.Lock(), [0]
+    fresh = {}
+
+    def process(name):
+        _, doc = run_one(name)
+        with lock:
+            fresh[name] = doc
+            if save:
+                rel = f"docs/{name}.json"
+                atomic_write_json(folder / rel, {"file_name": name, "sha256": manifest["library"].get(name),
+                                                 "status": doc["status"], "attempts": doc.get("attempts"),
+                                                 "result": doc})
+                manifest["documents"][name] = {
+                    "status": doc["status"], "attempts": doc.get("attempts"), "finished": now(),
+                    "result_path": rel, "failure": doc.get("failure"), "part": part}
+                atomic_write_json(folder / "manifest.json", manifest)
+            finished[0] += 1
+            _crash_after_check(finished[0])
+
     start = time.monotonic()
-    with ThreadPoolExecutor(max_workers=max(1, len(docs))) as pool:
-        results = dict(pool.map(run_one, docs))
+    if to_run:
+        with ThreadPoolExecutor(max_workers=len(to_run)) as pool:
+            list(pool.map(process, to_run))
     wall = round(time.monotonic() - start, 1)
 
-    failures = [r.pop("failure") for r in results.values() if "failure" in r]
-    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    # Final record: built from the saved per-document results (or the fresh ones when not saving).
+    results = {}
+    for name in library:
+        if name in fresh:
+            doc = fresh[name]
+        else:
+            doc = load_saved_result(run_id, manifest["documents"][name])
+        results[name] = json.loads(json.dumps(doc))  # copy: failures are popped below
+    failures = [r.pop("failure") for r in results.values() if r.get("failure")]
+    for r in results.values():
+        r.pop("failure", None)
     total_cost = sum(r.get("cost_usd") or 0 for r in results.values())
+    parts = []
+    for i, info in enumerate(manifest["parts"]):
+        names = [n for n, d in manifest["documents"].items() if d.get("part") == i]
+        parts.append({"kind": info["kind"], "documents": len(names),
+                      "cost_usd": round(sum(results[n].get("cost_usd") or 0 for n in names if n in results), 4)})
     record = {
-        "timestamp": stamp,
+        "timestamp": run_id,
+        "run_id": run_id,
         "documents": results,
         "failures": failures,
         "total_cost_usd": round(total_cost, 4),
         "sum_call_seconds": round(sum(r.get("seconds") or 0 for r in results.values()), 1),
         "wall_seconds": wall,
+        "parts": parts,
     }
+    if resume_id:
+        record.update({"resumed_from": run_id, "skipped": skipped, "rerun": to_run, "model_calls": bool(to_run)})
     out = None
     if save:
-        helper.RUNS.mkdir(exist_ok=True)
-        out = helper.RUNS / f"{stamp}-docpass.json"
-        out.write_text(json.dumps(record, indent=2))
+        RUNS_DIR.mkdir(exist_ok=True)
+        out = RUNS_DIR / f"{run_id}-docpass.json"
+        atomic_write_json(out, record)
     return record, out
 
 
-def main():
-    record, out = run()
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Per-document pass over library/")
+    parser.add_argument("--resume", metavar="RUN_ID", help="resume runs/RUN_ID/ using its manifest")
+    args = parser.parse_args(argv)
+    try:
+        record, out = run(resume_id=args.resume)
+    except ManifestError as e:
+        print(f"error: {e}", file=sys.stderr)
+        sys.exit(2)
     results = record["documents"]
     docs = list(results)
     total_cost, wall = record["total_cost_usd"], record["wall_seconds"]
@@ -342,7 +513,13 @@ def main():
     w = sum(len(r["warnings"]) for r in results.values())
     print(f"  {'TOTAL':<26} {n:>3} findings   warnings: {w}")
     print(f"Cost: ${total_cost:.4f}   wall time: {wall}s   sum of call times: {record['sum_call_seconds']}s")
-    print(f"Saved {out.relative_to(helper.ROOT)}")
+    if "resumed_from" in record:
+        print(f"Resumed run {record['resumed_from']}: skipped {len(record['skipped'])} "
+              f"{record['skipped']}, re-ran {len(record['rerun'])} {record['rerun']}"
+              + ("" if record["model_calls"] else " (no model calls made)"))
+        print("Cost by part: " + ", ".join(f"{p['kind']} {p['documents']} docs ${p['cost_usd']:.4f}"
+                                           for p in record["parts"]))
+    print(f"Saved {out.relative_to(helper.ROOT) if out.is_relative_to(helper.ROOT) else out}")
     failed = [n for n in docs if results[n].get("status") == "failed"]
     if not record["failures"]:
         print("no failures")
