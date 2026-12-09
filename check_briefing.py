@@ -52,6 +52,7 @@ def main():
     conflicts = sec.get("conflicts", "")
     not_found = sec.get("not found", "")
     not_comparable = sec.get("things that cannot be compared", "")
+    stale = sec.get("stale or undated figures", "")
 
     entries = [l[4:].strip() for l in conflicts.splitlines() if l.startswith("### ")]
 
@@ -73,6 +74,10 @@ def main():
          len(entries) == 2
          and any("redcliff" in e.lower() and "fuel" in e.lower() for e in entries)
          and any("seaway" in e.lower() and "on-time performance" in e.lower() for e in entries)),
+        ("'Stale or undated figures' mentions redcliff_performance.txt and seaway_brochure.txt",
+         bool(stale) and "redcliff_performance.txt" in stale and "seaway_brochure.txt" in stale),
+        ("'Stale or undated figures' does not mention northline_performance.txt or seaway_performance.txt",
+         bool(stale) and "northline_performance.txt" not in stale and "seaway_performance.txt" not in stale),
     ]
 
     print(f"Checking {path}")

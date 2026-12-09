@@ -3,9 +3,15 @@
 
 Usage: python3 check_merge.py   (exits non-zero on any failure)
 """
+import subprocess
 import sys
+from datetime import date, timedelta
+from pathlib import Path
 
-from coordinator import merge
+from coordinator import add_freshness, merge, parse_as_of
+
+ROOT = Path(__file__).resolve().parent
+AS_OF = date(2026, 4, 15)
 
 Q1, Q3 = "Q1 2026 (January to March)", "Q3 2025 (July to September)"
 
@@ -85,12 +91,67 @@ def case_failed_carrier():
         f"failed_carriers={list(m['failed_carriers'])}; comparability={m['comparability']}"
 
 
+def fresh_for(age_days, as_of=AS_OF):
+    """Merge one dated finding of the given age and return its freshness label."""
+    d = (AS_OF - timedelta(days=age_days)).isoformat()
+    m = merge([ok_result("northline", [finding("fuel surcharge", "14%", "northline_rates.txt", None, d)])])
+    add_freshness(m, as_of)
+    e = m["findings_by_topic"]["fuel surcharge"]["northline"][0]
+    return e["freshness"], e["age_days"], m
+
+
+def case_boundaries():
+    got = {age: fresh_for(age)[:2] for age in (90, 91, 180, 181)}
+    want = {90: "current", 91: "ageing", 180: "ageing", 181: "stale"}
+    ok = all(got[a][0] == want[a] and got[a][1] == a for a in want)
+    stale_list = fresh_for(181)[2]["stale_findings"]
+    ok = ok and len(stale_list) == 1 and stale_list[0]["age_days"] == 181 and fresh_for(180)[2]["stale_findings"] == []
+    return ok, f"got={ {a: got[a][0] for a in got} }; stale_findings at 181 days={len(stale_list)}"
+
+
+def case_undated():
+    m = merge([ok_result("seaway", [finding("marketing claims", "over 99%", "seaway_brochure.txt", None, None)])])
+    add_freshness(m, AS_OF)
+    e = m["findings_by_topic"]["marketing claims"]["seaway"][0]
+    ok = e["age_days"] is None and e["freshness"].startswith("age unknown") and len(m["undated_findings"]) == 1 \
+        and m["stale_findings"] == []
+    return ok, f"freshness={e['freshness']!r}; age_days={e['age_days']}; undated_findings={len(m['undated_findings'])}"
+
+
+def case_as_of_changes_labels():
+    # A document dated 2026-01-15: 90 days before 2026-04-15 (current), 181 days before 2026-07-15 (stale).
+    m1 = merge([ok_result("northline", [finding("fuel surcharge", "14%", "northline_rates.txt", None, "2026-01-15")])])
+    m2 = merge([ok_result("northline", [finding("fuel surcharge", "14%", "northline_rates.txt", None, "2026-01-15")])])
+    add_freshness(m1, parse_as_of("2026-04-15"))
+    add_freshness(m2, parse_as_of("2026-07-15"))
+    l1 = m1["findings_by_topic"]["fuel surcharge"]["northline"][0]["freshness"]
+    l2 = m2["findings_by_topic"]["fuel surcharge"]["northline"][0]["freshness"]
+    return l1 == "current" and l2 == "stale", f"as-of 2026-04-15 -> {l1}; as-of 2026-07-15 -> {l2}"
+
+
+def case_bad_date():
+    try:
+        parse_as_of("15/04/2026")
+        return False, "parse_as_of accepted 15/04/2026"
+    except ValueError as e:
+        msg = str(e)
+    # The CLI must reject it before any helper runs: clear message, exit 2, no traceback.
+    proc = subprocess.run([sys.executable, str(ROOT / "coordinator.py"), "--as-of", "2026-13-40"],
+                          capture_output=True, text=True, timeout=60)
+    clear = "YYYY-MM-DD" in proc.stderr and "Traceback" not in proc.stderr and proc.returncode == 2
+    return "YYYY-MM-DD" in msg and clear, f"error={msg!r}; cli exit={proc.returncode}; cli stderr last line={proc.stderr.strip().splitlines()[-1]!r}"
+
+
 CASES = [
     ("three carriers all Q1 2026 -> no entry", case_all_same),
     ("redcliff Q3 2025, others Q1 2026 -> one entry per topic naming redcliff Q3 2025", case_redcliff_differs),
     ("brochure finding with null period -> 'no period stated', not compared", case_brochure_null_period),
     ("carrier with no performance finding -> no crash, listed as missing", case_missing_performance),
     ("failed carrier -> no crash", case_failed_carrier),
+    ("freshness: 90 current, 91 ageing, 180 ageing, 181 stale", case_boundaries),
+    ("freshness: undated finding -> 'age unknown'", case_undated),
+    ("freshness: --as-of changes the labels", case_as_of_changes_labels),
+    ("freshness: bad date format -> clear error, no crash", case_bad_date),
 ]
 
 

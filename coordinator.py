@@ -2,17 +2,18 @@
 """Coordinator: runs helper.py for every carrier in parallel, merges the findings
 in code, then makes ONE `claude -p` call to write a comparison briefing.
 
-Usage: python3 coordinator.py
+Usage: python3 coordinator.py [--as-of YYYY-MM-DD]   (default as-of date: 2026-04-15)
 
 The writer model sees only the merged findings, never the raw documents.
 """
+import argparse
 import json
 import os
 import subprocess
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -29,6 +30,7 @@ Write the briefing in plain English, in Markdown, with exactly these sections in
 ## Conflicts
 ## Not found
 ## Things that cannot be compared
+## Stale or undated figures
 ## Claims without support
 
 Rules:
@@ -55,6 +57,14 @@ Rules:
     comparability entry, one item each, giving its topic, its reason, and each carrier with its
     period_covered and source_file exactly as in the list (write "no period stated" for a null period).
     Do not drop, merge or reword these entries. Keep the rest of that section's content as well.
+12. Freshness is worked out in code (as_of, age_days, freshness on every finding). The Comparison
+    table must have a "Freshness" column. Lay it out with one row per figure, with these columns:
+    Topic | Carrier | Value [source file] | Freshness. In the Freshness column, write that finding's
+    freshness label exactly as given, followed by its document date in brackets, e.g. "current (2026-03-01)".
+    For an undated finding, write "age unknown (undated)". Marketing claims may be one row per carrier.
+13. "Stale or undated figures" lists EXACTLY the entries in "stale_findings" and "undated_findings",
+    no others. For each, give the topic, carrier, value and source file, plus the document date and
+    age in days (stale) or "undated". Add no extra judgement or commentary in that section.
 
 MERGED FINDINGS:
 {merged}
@@ -187,6 +197,57 @@ def comparability(merged):
     return entries
 
 
+DEFAULT_AS_OF = "2026-04-15"  # briefing preparation date; the library is fictional (newest doc 2026-04-08)
+
+
+def parse_as_of(text):
+    """Parse a YYYY-MM-DD date. Raises ValueError with a clear message on a bad format."""
+    try:
+        return datetime.strptime(text, "%Y-%m-%d").date()
+    except (TypeError, ValueError):
+        raise ValueError(f"invalid date {text!r}: use the format YYYY-MM-DD, e.g. 2026-04-15") from None
+
+
+def freshness_label(age_days):
+    if age_days is None:
+        return "age unknown (undated)"
+    if age_days <= 90:
+        return "current"  # 0 to 90 days (a document dated after as-of counts as current, age < 0)
+    if age_days <= 180:
+        return "ageing"
+    return "stale"
+
+
+def add_freshness(merged, as_of):
+    """Put age_days and freshness on every finding; build stale_findings and undated_findings."""
+    merged["as_of"] = as_of.isoformat()
+    stale, undated = [], []
+    for topic, per_carrier in merged["findings_by_topic"].items():
+        for carrier, entries in per_carrier.items():
+            for e in entries:
+                doc_date = e.get("document_date")
+                if doc_date is None:
+                    e["age_days"], e["freshness"] = None, freshness_label(None)
+                else:
+                    try:
+                        e["age_days"] = (as_of - parse_as_of(doc_date)).days
+                        e["freshness"] = freshness_label(e["age_days"])
+                    except ValueError:
+                        e["age_days"], e["freshness"] = None, f"age unknown (unreadable date {doc_date!r})"
+                if e.get("value") is None:
+                    continue  # a gap ("not found") is not a figure
+                row = {"topic": topic, "carrier": carrier, "value": e["value"],
+                       "source_file": e.get("source_file"), "document_date": doc_date,
+                       "age_days": e["age_days"]}
+                if e["freshness"] == "stale":
+                    stale.append(row)
+                elif doc_date is None:
+                    undated.append(row)
+    merged["stale_findings"] = stale
+    merged["undated_findings"] = undated
+    return merged
+
+
 def write_briefing(merged):
     env = {**os.environ, "CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1"}
     prompt = WRITER_INSTRUCTIONS.format(merged=json.dumps(merged, indent=2))
@@ -202,7 +263,16 @@ def write_briefing(merged):
     return result["result"]
 
 
-def main():
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Carrier comparison briefing")
+    parser.add_argument("--as-of", default=DEFAULT_AS_OF,
+                        help=f"date the briefing is prepared, YYYY-MM-DD (default {DEFAULT_AS_OF})")
+    args = parser.parse_args(argv)
+    try:
+        as_of = parse_as_of(args.as_of)
+    except ValueError as e:
+        parser.error(f"--as-of: {e}")  # clear message, exit code 2, before any helper runs
+
     start = time.monotonic()
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
 
@@ -215,6 +285,7 @@ def main():
     merged = merge(results)
     if not merged["carriers_succeeded"]:
         sys.exit("All helpers failed; no briefing written.")
+    add_freshness(merged, as_of)
 
     RUNS.mkdir(exist_ok=True)
     merged_path = RUNS / f"{stamp}-merged.json"
