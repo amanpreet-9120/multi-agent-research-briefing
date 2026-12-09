@@ -175,6 +175,25 @@ def case_two_performance_periods():
     return len(c) == 1 and len(c[0]["values"]) == 2, f"conflicts={c}"
 
 
+def case_brochure_vs_performance():
+    m = single_carrier([
+        finding("on-time performance", "over 99% (marketing claim)", "seaway_brochure.txt", None, None),
+        finding("on-time performance", "93.5%", "seaway_performance.txt", Q1),
+    ])
+    c = [x for x in m["conflicts_detected"] if x["topic"] == "on-time performance"]
+    srcs = {v["source_file"] for x in c for v in x["values"]}
+    return len(c) == 1 and srcs == {"seaway_brochure.txt", "seaway_performance.txt"}, f"conflicts={c}"
+
+
+def case_contract_never_vs_performance():
+    # Even under a cross-type topic, a contract clause is not compared with a performance report.
+    m = single_carrier([
+        finding("on-time performance", "97% guaranteed each quarter", "seaway_contract.txt", None),
+        finding("on-time performance", "93.5%", "seaway_performance.txt", Q1),
+    ])
+    return m["conflicts_detected"] == [], f"conflicts={m['conflicts_detected']}"
+
+
 CASES = [
     ("three carriers all Q1 2026 -> no entry", case_all_same),
     ("redcliff Q3 2025, others Q1 2026 -> one entry per topic naming redcliff Q3 2025", case_redcliff_differs),
@@ -188,6 +207,9 @@ CASES = [
     ("conflict: contract reporting schedule vs performance period -> no conflict", case_reporting_schedule_vs_period),
     ("conflict: fuel surcharge rate sheet vs contract -> conflict", case_fuel_rates_vs_contract),
     ("conflict: two performance periods from two performance reports -> conflict", case_two_performance_periods),
+    ("conflict: brochure vs performance report on-time performance -> conflict", case_brochure_vs_performance),
+    ("conflict: contract vs performance report under on-time performance -> no conflict",
+     case_contract_never_vs_performance),
 ]
 
 

@@ -100,8 +100,11 @@ def run_helper(carrier):
     return carrier, {"run_file": saved[-1], "findings": findings, "warnings": data.get("warnings", [])}, None
 
 
-# Topics whose values may be compared across document kinds (e.g. rate sheet against contract).
-CROSS_TYPE_TOPICS = {"fuel surcharge"}
+# Topics whose values may be compared across document kinds: fuel surcharge (rate sheet against
+# contract) and on-time performance (brochure claim against performance report).
+CROSS_TYPE_TOPICS = {"fuel surcharge", "on-time performance"}
+# Kinds that are never compared with each other, even under a cross-type topic.
+NEVER_COMPARED = {"contract", "performance"}
 
 
 DOC_KINDS = ("rates", "contract", "performance", "brochure")
@@ -154,7 +157,13 @@ def merge(results):
         for c, entries in per_carrier.items():
             stated = [e for e in entries if e["value"] is not None]
             if topic in CROSS_TYPE_TOPICS:
-                groups = [stated]
+                kinds = {doc_kind(e["source_file"]) for e in stated}
+                if NEVER_COMPARED <= kinds:
+                    # Compare everything except contracts, and everything except performance reports,
+                    # so a contract clause and a performance report never meet in one comparison.
+                    groups = [[e for e in stated if doc_kind(e["source_file"]) != k] for k in sorted(NEVER_COMPARED)]
+                else:
+                    groups = [stated]
             else:
                 by_kind = {}
                 for e in stated:
