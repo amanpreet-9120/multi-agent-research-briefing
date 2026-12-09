@@ -8,7 +8,7 @@ import sys
 from datetime import date, timedelta
 from pathlib import Path
 
-from coordinator import add_freshness, merge, parse_as_of
+from coordinator import add_freshness, coverage, merge, parse_as_of
 
 ROOT = Path(__file__).resolve().parent
 AS_OF = date(2026, 4, 15)
@@ -194,6 +194,69 @@ def case_contract_never_vs_performance():
     return m["conflicts_detected"] == [], f"conflicts={m['conflicts_detected']}"
 
 
+ALL_DOCS = [f"{c}_{k}.txt" for c in ("northline", "redcliff", "seaway") for k in ("contract", "performance", "rates")] \
+    + ["seaway_brochure.txt"]
+
+
+def cov_case(findings_by_carrier, failed=None):
+    """coverage() for a hand-built doc-pass record: all 10 documents, `failed` = {file: category}."""
+    failed = failed or {}
+    docs = {n: ({"status": "failed", "error": f"{n} failed"} if n in failed else {"status": "ok"}) for n in ALL_DOCS}
+    failures = [{"document": n, "stage": "model_call", "category": cat, "attempts": 1, "message": f"{cat} error"}
+                for n, cat in failed.items()]
+    m = merge([ok_result(c, fs) for c, fs in findings_by_carrier.items()])
+    return coverage({"documents": docs, "failures": failures}, m)
+
+
+def full_findings():
+    return {
+        "northline": perf("northline", Q1) + [finding("on-time guarantee", "95%", "northline_contract.txt", None)],
+        "redcliff": perf("redcliff", Q3) + [finding("fuel surcharge", "12%", "redcliff_rates.txt", None)],
+        "seaway": perf("seaway", Q1) + [finding("on-time guarantee", "97%", "seaway_contract.txt", None)],
+    }
+
+
+def case_failed_contract_unchecked():
+    c = cov_case(full_findings(), {"redcliff_contract.txt": "permission"})
+    unchecked = {(u["carrier"], u["topic"]) for u in c["could_not_be_checked"]}
+    nf = {(n["carrier"], n["topic"]) for n in c["not_found"]}
+    want = {("redcliff", t) for t in ("contract term", "termination notice", "liability limit per shipment",
+                                      "on-time guarantee", "contract effective date", "reporting schedule")}
+    fuel_incomplete = any(i["comparison"] == "conflict check" and i["carrier"] == "redcliff"
+                          and i["topic"] == "fuel surcharge" for i in c["incomplete_comparisons"])
+    ok = (want <= unchecked and not (want & nf) and ("redcliff", "fuel surcharge") not in unchecked
+          and fuel_incomplete and c["failed_documents"][0]["document"] == "redcliff_contract.txt"
+          and c["failed_documents"][0]["category"] == "permission")
+    return ok, (f"unchecked redcliff topics={sorted(t for car, t in unchecked if car == 'redcliff')}; "
+                f"any in not_found={sorted(want & nf) or 'none'}; fuel conflict check incomplete={fuel_incomplete}")
+
+
+def case_unstated_topic_not_found():
+    c = cov_case(full_findings())
+    nf = {(n["carrier"], n["topic"]) for n in c["not_found"]}
+    ok = ("seaway", "liability limit per shipment") in nf and c["could_not_be_checked"] == []
+    return ok, f"seaway liability in not_found={('seaway', 'liability limit per shipment') in nf}"
+
+
+def case_failed_performance_incomplete():
+    f = full_findings()
+    f["seaway"] = [finding("on-time guarantee", "97%", "seaway_contract.txt", None)]
+    c = cov_case(f, {"seaway_performance.txt": "transient"})
+    gvp = [i for i in c["incomplete_comparisons"] if i["comparison"] == "guarantee vs performance"
+           and i["carrier"] == "seaway"]
+    unchecked = {u["topic"] for u in c["could_not_be_checked"] if u["carrier"] == "seaway"}
+    ok = bool(gvp) and "seaway_performance.txt" in gvp[0]["reason"] and {"on-time performance", "damage rate"} <= unchecked
+    return ok, f"incomplete={[i['reason'] for i in gvp]}; seaway unchecked={sorted(unchecked)}"
+
+
+def case_no_failures_empty():
+    c = cov_case(full_findings())
+    ok = c["failed_documents"] == [] and c["incomplete_comparisons"] == [] and c["could_not_be_checked"] == [] \
+        and c["documents_read"] == 10
+    return ok, (f"failed={c['failed_documents']} incomplete={c['incomplete_comparisons']} "
+                f"unchecked={c['could_not_be_checked']} read={c['documents_read']}/10")
+
+
 CASES = [
     ("three carriers all Q1 2026 -> no entry", case_all_same),
     ("redcliff Q3 2025, others Q1 2026 -> one entry per topic naming redcliff Q3 2025", case_redcliff_differs),
@@ -210,6 +273,10 @@ CASES = [
     ("conflict: brochure vs performance report on-time performance -> conflict", case_brochure_vs_performance),
     ("conflict: contract vs performance report under on-time performance -> no conflict",
      case_contract_never_vs_performance),
+    ("coverage: failed contract -> its topics 'could not be checked', not 'not found'", case_failed_contract_unchecked),
+    ("coverage: topic no read document states -> 'not found'", case_unstated_topic_not_found),
+    ("coverage: failed performance report -> guarantee comparison incomplete", case_failed_performance_incomplete),
+    ("coverage: no failures -> empty coverage lists", case_no_failures_empty),
 ]
 
 

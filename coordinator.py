@@ -288,6 +288,8 @@ def add_freshness(merged, as_of):
 
 
 PASSES_INSTRUCTIONS = WRITER_INSTRUCTIONS.replace(
+    "## Summary\n", "## Coverage and limits\n## Summary\n", 1
+).replace(
     "## Claims without support\n", "## Claims without support\n## Relationships between documents\n", 1
 ).replace(
     "\nMERGED FINDINGS:", """14. "Relationships between documents" lists EXACTLY the entries in "relationships", no others and
@@ -298,6 +300,23 @@ PASSES_INSTRUCTIONS = WRITER_INSTRUCTIONS.replace(
     guarantee_vs_performance and a date_inconsistency relationship), keep BOTH relationships and say
     that the guarantee may not cover the whole quarter, because the performance period starts before
     the contract took effect.
+16. "coverage" is worked out in code and decides what was and was not read. "Coverage and limits" is
+    the FIRST section. If coverage.failed_documents is empty, that section contains exactly the
+    sentence "All {documents_total} documents were read." and nothing else. Otherwise it lists EXACTLY
+    coverage.failed_documents (file, category, attempts, message) and EXACTLY
+    coverage.incomplete_comparisons (their "reason" text), no others.
+17. For every entry in coverage.could_not_be_checked, wherever that carrier's topic appears (the
+    comparison table, Not found and elsewhere), write exactly "could not be checked: <file> failed"
+    using its failed file(s). NEVER write "not found in the documents" for those entries. Use
+    "not found in the documents" only for entries in coverage.not_found.
+18. Never state, estimate or imply any figure or term from a failed document. A failed document
+    supplied no findings; do not fill its topics from other carriers or from general knowledge.
+19. For every coverage.incomplete_comparisons entry of comparison "conflict check", do not list a
+    conflict for that carrier and topic; say under Conflicts that the check is incomplete and why, as a
+    plain sentence after the conflict entries. Never give it a "###" heading: "###" headings under
+    Conflicts are only for entries in conflicts_detected.
+20. If any document failed, the Summary must include one sentence saying the briefing is partial and
+    naming each failed document by file name.
 
 MERGED FINDINGS:""", 1)
 
@@ -327,13 +346,17 @@ def main(argv=None):
                         help=f"date the briefing is prepared, YYYY-MM-DD (default {DEFAULT_AS_OF})")
     parser.add_argument("--passes", action="store_true",
                         help="per-document pass + cross-document pass instead of carrier helpers")
+    parser.add_argument("--docpass-run", metavar="RUN_ID",
+                        help="with --passes: build from this saved doc-pass run instead of a new doc pass")
     args = parser.parse_args(argv)
     try:
         as_of = parse_as_of(args.as_of)
     except ValueError as e:
         parser.error(f"--as-of: {e}")  # clear message, exit code 2, before any helper runs
+    if args.docpass_run and not args.passes:
+        parser.error("--docpass-run needs --passes")
     if args.passes:
-        return main_passes(as_of)
+        return main_passes(as_of, args.docpass_run)
 
     start = time.monotonic()
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
@@ -409,16 +432,92 @@ def build_passes_merged(cross_record, as_of):
     return merged
 
 
-def main_passes(as_of):
+# Which topics each kind of document normally supplies (decides "not found" vs "could not be checked").
+KIND_TOPICS = {
+    "contract": ["contract term", "termination notice", "liability limit per shipment", "on-time guarantee",
+                 "contract effective date", "reporting schedule", "fuel surcharge"],
+    "rates": ["base rate per mile", "fuel surcharge", "liftgate fee", "rate schedule effective date"],
+    "performance": ["on-time performance", "damage rate", "performance period"],
+    "brochure": ["marketing claims"],
+}
+
+
+def coverage(dp_record, merged, statuses=None):
+    """Coverage in code: failed documents, gaps split into not_found / could_not_be_checked, and the
+    comparisons a failure leaves incomplete. statuses (file -> status) defaults to the doc-pass record's."""
+    import helper
+    statuses = statuses or {n: d.get("status", "ok") for n, d in dp_record["documents"].items()}
+    failures = {f["document"]: f for f in dp_record.get("failures", []) if f.get("stage") == "model_call"}
+    failed = sorted(n for n, st in statuses.items() if st == "failed")
+    failed_documents = [{"document": n, "category": failures.get(n, {}).get("category"),
+                         "attempts": failures.get(n, {}).get("attempts"),
+                         "message": failures.get(n, {}).get("message") or dp_record["documents"].get(n, {}).get("error")}
+                        for n in failed]
+    by_topic = merged["findings_by_topic"]
+    not_found, unchecked, incomplete = [], [], []
+    for carrier in merged["carriers_succeeded"]:
+        docs = sorted(n for n in statuses if n.startswith(carrier + "_"))
+        for topic in helper.TOPICS:
+            relevant = [n for n in docs if topic in KIND_TOPICS.get(doc_kind(n), [])]
+            bad = [n for n in relevant if n in failed]
+            stated = [e for e in by_topic.get(topic, {}).get(carrier, []) if e.get("value") is not None]
+            if not stated:
+                if bad:
+                    unchecked.append({"carrier": carrier, "topic": topic, "failed_files": bad})
+                else:
+                    not_found.append({"carrier": carrier, "topic": topic})
+            if bad and len(relevant) >= 2 and len(bad) < len(relevant):
+                incomplete.append({"comparison": "conflict check", "carrier": carrier, "topic": topic,
+                                   "failed_files": bad,
+                                   "reason": f"conflict check for {carrier} {topic} is incomplete: "
+                                             f"{', '.join(bad)} failed"})
+        pair = [n for n in docs if doc_kind(n) in ("contract", "performance")]
+        pair_bad = [n for n in pair if n in failed]
+        if pair_bad:
+            files = ", ".join(pair_bad)
+            incomplete.append({"comparison": "guarantee vs performance", "carrier": carrier, "topic": None,
+                               "failed_files": pair_bad,
+                               "reason": f"no guarantee-versus-performance comparison for {carrier}: {files} failed"})
+            incomplete.append({"comparison": "contract date vs performance period", "carrier": carrier,
+                               "topic": None, "failed_files": pair_bad,
+                               "reason": f"no contract-date-versus-performance-period check for {carrier}: "
+                                         f"{files} failed"})
+    perf_bad = [n for n in failed if doc_kind(n) == "performance"]
+    if perf_bad:
+        incomplete.append({"comparison": "period comparison", "carrier": None, "topic": None,
+                           "failed_files": perf_bad,
+                           "reason": f"period comparison across carriers is incomplete: {', '.join(perf_bad)} failed"})
+    return {"documents_total": len(statuses), "documents_read": len(statuses) - len(failed),
+            "failed_documents": failed_documents, "could_not_be_checked": unchecked,
+            "not_found": not_found, "incomplete_comparisons": incomplete}
+
+
+def main_passes(as_of, docpass_run=None):
     import cross_pass
     import doc_pass
 
     start = time.monotonic()
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    dp_record, dp_path = doc_pass.run()
-    failed_docs = {n: d["error"] for n, d in dp_record["documents"].items() if d.get("error")}
-    print(f"doc pass: {dp_path.name}  ({sum(len(d['findings']) for d in dp_record['documents'].values())} "
-          f"findings, ${dp_record['total_cost_usd']:.4f}, {dp_record['wall_seconds']}s)")
+    statuses = None
+    if docpass_run:
+        dp_path = RUNS / f"{docpass_run}-docpass.json"
+        if not dp_path.exists():
+            print(f"error: run {docpass_run} has no final doc-pass file ({dp_path.relative_to(ROOT)}). "
+                  f"If it crashed, finish it first with: python3 doc_pass.py --resume {docpass_run}", file=sys.stderr)
+            sys.exit(2)
+        dp_record = json.loads(dp_path.read_text())
+        manifest_path = RUNS / docpass_run / "manifest.json"
+        if manifest_path.exists():
+            statuses = {n: d["status"] for n, d in json.loads(manifest_path.read_text())["documents"].items()}
+        docpass_cost_now = 0.0
+        print(f"doc pass: reusing {dp_path.name} (no new document calls; its own cost was "
+              f"${dp_record['total_cost_usd']:.4f})")
+    else:
+        dp_record, dp_path = doc_pass.run()
+        docpass_cost_now = dp_record["total_cost_usd"]
+        print(f"doc pass: {dp_path.name}  ({sum(len(d['findings']) for d in dp_record['documents'].values())} "
+              f"findings, ${dp_record['total_cost_usd']:.4f}, {dp_record['wall_seconds']}s)")
+    failed_docs = {n: d.get("error") for n, d in dp_record["documents"].items() if d.get("status") == "failed"}
     for n, err in failed_docs.items():
         print(f"  FAILED {n}: {err}")
     cross_record, cross_path = cross_pass.run(as_of, dp_path)
@@ -427,25 +526,27 @@ def main_passes(as_of):
           f"${cm['cost_usd']:.4f}, {cm['seconds']}s)")
 
     merged = build_passes_merged(cross_record, as_of)
-    if failed_docs:
-        merged["failed_documents"] = failed_docs
+    merged["coverage"] = coverage(dp_record, merged, statuses)
+    cov = merged["coverage"]
+    print(f"coverage: {cov['documents_read']}/{cov['documents_total']} documents read, "
+          f"{len(cov['could_not_be_checked'])} topic(s) could not be checked, "
+          f"{len(cov['incomplete_comparisons'])} incomplete comparison(s)")
     RUNS.mkdir(exist_ok=True)
     merged_path = RUNS / f"{stamp}-passes-merged.json"
     merged_path.write_text(json.dumps(merged, indent=2))
 
     writer_meta = {}
-    briefing = write_briefing(merged, PASSES_INSTRUCTIONS, writer_meta)
-    if failed_docs:
-        note = "\n".join(f"- **{n}**: findings missing ({err})" for n, err in failed_docs.items())
-        briefing = f"> **Missing documents**\n{note}\n\n{briefing}"
+    briefing = write_briefing(merged, PASSES_INSTRUCTIONS.replace("{documents_total}", str(cov["documents_total"])),
+                              writer_meta)
     briefing_path = RUNS / f"{stamp}-passes-briefing.md"
     briefing_path.write_text(briefing)
     end = time.monotonic()
 
-    total = dp_record["total_cost_usd"] + (cm.get("cost_usd") or 0) + (writer_meta.get("cost_usd") or 0)
+    total = docpass_cost_now + (cm.get("cost_usd") or 0) + (writer_meta.get("cost_usd") or 0)
     merged["pipeline"] = {"mode": "passes", "briefing_file": briefing_path.name,
                           "docpass_run": dp_path.name, "cross_run": cross_path.name,
-                          "docpass_cost_usd": dp_record["total_cost_usd"], "cross_cost_usd": cm.get("cost_usd"),
+                          "docpass_reused": bool(docpass_run),
+                          "docpass_cost_usd": docpass_cost_now, "cross_cost_usd": cm.get("cost_usd"),
                           "writer": writer_meta, "total_cost_usd": round(total, 4),
                           "wall_seconds": round(end - start, 1)}
     merged_path.write_text(json.dumps(merged, indent=2))
@@ -454,7 +555,8 @@ def main_passes(as_of):
     print(briefing)
     print()
     print(f"Saved {merged_path.relative_to(ROOT)} and {briefing_path.relative_to(ROOT)}")
-    print(f"Total cost: ${total:.4f} (doc pass ${dp_record['total_cost_usd']:.4f}, cross ${cm['cost_usd']:.4f}, "
+    print(f"Total cost: ${total:.4f} (doc pass ${docpass_cost_now:.4f}{' (reused)' if docpass_run else ''}, "
+          f"cross ${cm['cost_usd']:.4f}, "
           f"writer ${writer_meta.get('cost_usd') or 0:.4f})   Wall time: {end - start:.1f}s")
 
 
