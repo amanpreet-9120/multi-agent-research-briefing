@@ -20,6 +20,7 @@ import subprocess
 import sys
 import time
 from datetime import datetime
+from pathlib import Path
 
 import coordinator
 import helper
@@ -183,16 +184,9 @@ def check_issue(issue, by_id):
     return problems
 
 
-def main():
-    parser = argparse.ArgumentParser(description="Cross-document pass over the newest doc-pass run")
-    parser.add_argument("--as-of", default=coordinator.DEFAULT_AS_OF, help="YYYY-MM-DD for freshness")
-    args = parser.parse_args()
-    try:
-        as_of = coordinator.parse_as_of(args.as_of)
-    except ValueError as e:
-        parser.error(f"--as-of: {e}")
-
-    dp_path = newest_docpass()
+def run(as_of, dp_path=None):
+    """Cross pass over a doc-pass run (default: newest). Saves runs/<ts>-cross.json; returns (record, path)."""
+    dp_path = Path(dp_path) if dp_path else newest_docpass()
     numbered = number_findings(json.loads(dp_path.read_text()))
     by_id = {f["id"]: f for f in numbered}
     code = code_step(numbered, as_of)
@@ -205,14 +199,30 @@ def main():
 
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     out = helper.RUNS / f"{stamp}-cross.json"
-    out.write_text(json.dumps({
+    record = {
         "timestamp": stamp,
         "docpass_run": dp_path.name,
         "numbered_findings": numbered,
         "code_results": code,
         "model_issues": issues,
         "model_call": meta,
-    }, indent=2))
+    }
+    out.write_text(json.dumps(record, indent=2))
+    return record, out
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Cross-document pass over the newest doc-pass run")
+    parser.add_argument("--as-of", default=coordinator.DEFAULT_AS_OF, help="YYYY-MM-DD for freshness")
+    args = parser.parse_args()
+    try:
+        as_of = coordinator.parse_as_of(args.as_of)
+    except ValueError as e:
+        parser.error(f"--as-of: {e}")
+
+    record, out = run(as_of)
+    dp_path, numbered, code = Path(record["docpass_run"]), record["numbered_findings"], record["code_results"]
+    issues, meta = record["model_issues"], record["model_call"]
 
     print(f"Doc pass: {dp_path.name}   findings numbered: F001-F{len(numbered):03d}")
     print(f"\nCODE: conflicts ({len(code['conflicts'])})")

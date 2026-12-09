@@ -2,7 +2,12 @@
 """Coordinator: runs helper.py for every carrier in parallel, merges the findings
 in code, then makes ONE `claude -p` call to write a comparison briefing.
 
-Usage: python3 coordinator.py [--as-of YYYY-MM-DD]   (default as-of date: 2026-04-15)
+Usage: python3 coordinator.py [--as-of YYYY-MM-DD] [--passes]   (default as-of date: 2026-04-15)
+
+Default mode: one helper per carrier, merged in code, one writer call.
+--passes mode: per-document pass (doc_pass.py), cross-document pass (cross_pass.py), the same
+merge/comparability/freshness in code, then one writer call that also lists the cross-pass
+relationship issues.
 
 The writer model sees only the merged findings, never the raw documents.
 """
@@ -249,9 +254,21 @@ def add_freshness(merged, as_of):
     return merged
 
 
-def write_briefing(merged):
+PASSES_INSTRUCTIONS = WRITER_INSTRUCTIONS.replace(
+    "## Claims without support\n", "## Claims without support\n## Relationships between documents\n", 1
+).replace(
+    "\nMERGED FINDINGS:", """14. "Relationships between documents" lists EXACTLY the entries in "relationships", no others and
+    no more. For each, give its type, carriers and explanation, and its finding ids each with the
+    source file shown in "resolved_findings" (e.g. "F042 [seaway_performance.txt]"). Mark any entry
+    with "verified": false as unverified. Do not add relationships of your own in that section.
+
+MERGED FINDINGS:""", 1)
+
+
+def write_briefing(merged, instructions=None, meta=None):
+    """One writer call. If meta (a dict) is given, the call's cost/turns/seconds are stored in it."""
     env = {**os.environ, "CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1"}
-    prompt = WRITER_INSTRUCTIONS.format(merged=json.dumps(merged, indent=2))
+    prompt = (instructions or WRITER_INSTRUCTIONS).format(merged=json.dumps(merged, indent=2))
     proc = subprocess.run(
         ["claude", "-p", "--tools", "", "--output-format", "json"],
         input=prompt, capture_output=True, text=True, env=env, timeout=900,
@@ -261,6 +278,9 @@ def write_briefing(merged):
     result = json.loads(proc.stdout)
     if result.get("is_error") or not result.get("result"):
         sys.exit(f"writer returned no briefing:\n{proc.stdout[:2000]}")
+    if meta is not None:
+        meta.update({"cost_usd": result.get("total_cost_usd"), "turns": result.get("num_turns"),
+                     "seconds": round((result.get("duration_ms") or 0) / 1000, 1)})
     return result["result"]
 
 
@@ -268,11 +288,15 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="Carrier comparison briefing")
     parser.add_argument("--as-of", default=DEFAULT_AS_OF,
                         help=f"date the briefing is prepared, YYYY-MM-DD (default {DEFAULT_AS_OF})")
+    parser.add_argument("--passes", action="store_true",
+                        help="per-document pass + cross-document pass instead of carrier helpers")
     args = parser.parse_args(argv)
     try:
         as_of = parse_as_of(args.as_of)
     except ValueError as e:
         parser.error(f"--as-of: {e}")  # clear message, exit code 2, before any helper runs
+    if args.passes:
+        return main_passes(as_of)
 
     start = time.monotonic()
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
@@ -292,7 +316,8 @@ def main(argv=None):
     merged_path = RUNS / f"{stamp}-merged.json"
     merged_path.write_text(json.dumps(merged, indent=2))
 
-    briefing = write_briefing(merged)
+    writer_meta = {}
+    briefing = write_briefing(merged, meta=writer_meta)
     if merged["failed_carriers"]:
         # Belt and braces: the missing carrier is always stated, whatever the writer did.
         note = "\n".join(f"- **{c}**: findings missing ({err})" for c, err in merged["failed_carriers"].items())
@@ -300,6 +325,15 @@ def main(argv=None):
     briefing_path = RUNS / f"{stamp}-briefing.md"
     briefing_path.write_text(briefing)
     end = time.monotonic()
+    # Pipeline stats for compare_briefings.py (added to the saved merged JSON only).
+    helper_cost = 0.0
+    for run_file in merged["helper_run_files"].values():
+        helper_cost += json.loads((ROOT / run_file).read_text()).get("cost_usd") or 0
+    merged["pipeline"] = {"mode": "default", "briefing_file": briefing_path.name,
+                          "helpers_cost_usd": round(helper_cost, 4), "writer": writer_meta,
+                          "total_cost_usd": round(helper_cost + (writer_meta.get("cost_usd") or 0), 4),
+                          "wall_seconds": round(end - start, 1)}
+    merged_path.write_text(json.dumps(merged, indent=2))
 
     print()
     print(briefing)
@@ -307,6 +341,83 @@ def main(argv=None):
     print(f"Saved {merged_path.relative_to(ROOT)} and {briefing_path.relative_to(ROOT)}")
     print(f"Time taken: {end - start:.1f}s (helpers in parallel: {helpers_done - start:.1f}s, "
           f"writer: {end - helpers_done:.1f}s)")
+
+
+def build_passes_merged(cross_record, as_of):
+    """Same merged shape as default mode, built from the numbered doc-pass findings."""
+    numbered = cross_record["numbered_findings"]
+    results = [(c, {"run_file": cross_record["docpass_run"],
+                    "findings": [f for f in numbered if f["carrier"] == c], "warnings": []}, None)
+               for c in CARRIERS]
+    merged = merge(results)
+    # The doc pass returns no gap findings; make every topic present for every carrier
+    # (an empty list means "not found in the documents", as in default mode).
+    import helper
+    for topic in helper.TOPICS:
+        per_carrier = merged["findings_by_topic"].setdefault(topic, {})
+        for c in merged["carriers_succeeded"]:
+            per_carrier.setdefault(c, [])
+    merged["comparability"] = comparability(merged)
+    add_freshness(merged, as_of)
+    by_id = {f["id"]: f for f in numbered}
+    merged["relationships"] = [
+        {"type": i["type"], "carriers": i["carriers"], "explanation": i["explanation"],
+         "verified": i.get("verified"), "finding_ids": i["finding_ids"],
+         "resolved_findings": [{"id": fid, "source_file": by_id[fid]["source_file"], "topic": by_id[fid]["topic"],
+                                "value": by_id[fid]["value"]} if fid in by_id else {"id": fid, "source_file": None}
+                               for fid in i["finding_ids"]]}
+        for i in cross_record["model_issues"]
+    ]
+    return merged
+
+
+def main_passes(as_of):
+    import cross_pass
+    import doc_pass
+
+    start = time.monotonic()
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    dp_record, dp_path = doc_pass.run()
+    failed_docs = {n: d["error"] for n, d in dp_record["documents"].items() if d.get("error")}
+    print(f"doc pass: {dp_path.name}  ({sum(len(d['findings']) for d in dp_record['documents'].values())} "
+          f"findings, ${dp_record['total_cost_usd']:.4f}, {dp_record['wall_seconds']}s)")
+    for n, err in failed_docs.items():
+        print(f"  FAILED {n}: {err}")
+    cross_record, cross_path = cross_pass.run(as_of, dp_path)
+    cm = cross_record["model_call"]
+    print(f"cross pass: {cross_path.name}  ({len(cross_record['model_issues'])} issues, "
+          f"${cm['cost_usd']:.4f}, {cm['seconds']}s)")
+
+    merged = build_passes_merged(cross_record, as_of)
+    if failed_docs:
+        merged["failed_documents"] = failed_docs
+    RUNS.mkdir(exist_ok=True)
+    merged_path = RUNS / f"{stamp}-passes-merged.json"
+    merged_path.write_text(json.dumps(merged, indent=2))
+
+    writer_meta = {}
+    briefing = write_briefing(merged, PASSES_INSTRUCTIONS, writer_meta)
+    if failed_docs:
+        note = "\n".join(f"- **{n}**: findings missing ({err})" for n, err in failed_docs.items())
+        briefing = f"> **Missing documents**\n{note}\n\n{briefing}"
+    briefing_path = RUNS / f"{stamp}-passes-briefing.md"
+    briefing_path.write_text(briefing)
+    end = time.monotonic()
+
+    total = dp_record["total_cost_usd"] + (cm.get("cost_usd") or 0) + (writer_meta.get("cost_usd") or 0)
+    merged["pipeline"] = {"mode": "passes", "briefing_file": briefing_path.name,
+                          "docpass_run": dp_path.name, "cross_run": cross_path.name,
+                          "docpass_cost_usd": dp_record["total_cost_usd"], "cross_cost_usd": cm.get("cost_usd"),
+                          "writer": writer_meta, "total_cost_usd": round(total, 4),
+                          "wall_seconds": round(end - start, 1)}
+    merged_path.write_text(json.dumps(merged, indent=2))
+
+    print()
+    print(briefing)
+    print()
+    print(f"Saved {merged_path.relative_to(ROOT)} and {briefing_path.relative_to(ROOT)}")
+    print(f"Total cost: ${total:.4f} (doc pass ${dp_record['total_cost_usd']:.4f}, cross ${cm['cost_usd']:.4f}, "
+          f"writer ${writer_meta.get('cost_usd') or 0:.4f})   Wall time: {end - start:.1f}s")
 
 
 if __name__ == "__main__":

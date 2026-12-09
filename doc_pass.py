@@ -99,7 +99,8 @@ def print_table(findings):
         print("  " + "  ".join(c.ljust(w) for c, w in zip(r, widths)))
 
 
-def main():
+def run():
+    """Run the per-document pass, save runs/<ts>-docpass.json, return (record, path)."""
     docs = library_documents()
     if len(docs) != 10:
         print(f"note: expected 10 carrier documents, found {len(docs)}", file=sys.stderr)
@@ -120,7 +121,14 @@ def main():
     helper.RUNS.mkdir(exist_ok=True)
     out = helper.RUNS / f"{stamp}-docpass.json"
     out.write_text(json.dumps(record, indent=2))
+    return record, out
 
+
+def main():
+    record, out = run()
+    results = record["documents"]
+    docs = list(results)
+    total_cost, wall = record["total_cost_usd"], record["wall_seconds"]
     for name in docs:
         r = results[name]
         cost = f"${r['cost_usd']:.4f}" if r.get("cost_usd") is not None else "n/a"

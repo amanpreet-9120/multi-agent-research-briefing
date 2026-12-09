@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Check a carrier comparison briefing with plain string tests.
 
-Usage: python3 check_briefing.py [briefing.md]   (default: newest runs/*-briefing.md)
+Usage: python3 check_briefing.py [briefing.md | --file briefing.md]   (default: newest runs/*-briefing.md)
 
 These are STRING checks only: they confirm that expected figures, file names and phrases
 are present (or absent) in the right sections. They cannot judge wording, accuracy of
 reasoning, or meaning.
 """
+import argparse
 import re
 import sys
 from pathlib import Path
@@ -39,15 +40,11 @@ def any_block(text, *needles):
     return any(all(n.lower() in b.lower() for n in needles) for b in blocks(text))
 
 
-def main():
-    if len(sys.argv) > 1:
-        path = Path(sys.argv[1])
-    else:
-        found = sorted((ROOT / "runs").glob("*-briefing.md"))
-        if not found:
-            sys.exit("No runs/*-briefing.md found")
-        path = found[-1]
-    text = path.read_text(encoding="utf-8")
+KEY_CHECKS = 8  # the first 8 checks are the key checks; the rest were added later (freshness)
+
+
+def run_checks(text):
+    """Return [(label, ok)] for a briefing's text."""
     sec = sections(text)
     conflicts = sec.get("conflicts", "")
     not_found = sec.get("not found", "")
@@ -79,6 +76,25 @@ def main():
         ("'Stale or undated figures' does not mention northline_performance.txt or seaway_performance.txt",
          bool(stale) and "northline_performance.txt" not in stale and "seaway_performance.txt" not in stale),
     ]
+
+    return checks
+
+
+def main():
+    parser = argparse.ArgumentParser(description="String checks on a briefing")
+    parser.add_argument("briefing", nargs="?", help="briefing file (default: newest runs/*-briefing.md)")
+    parser.add_argument("--file", dest="file", help="briefing file (same as the positional argument)")
+    args = parser.parse_args()
+    target = args.file or args.briefing
+    if target:
+        path = Path(target)
+    else:
+        found = sorted((ROOT / "runs").glob("*-briefing.md"))
+        if not found:
+            sys.exit("No runs/*-briefing.md found")
+        path = found[-1]
+    text = path.read_text(encoding="utf-8")
+    checks = run_checks(text)
 
     print(f"Checking {path}")
     print("NOTE: these are plain string checks. They confirm figures and phrases are present or")
