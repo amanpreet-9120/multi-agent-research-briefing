@@ -53,7 +53,7 @@ def library_documents():
 
 
 def build_prompt(name, text):
-    topics = "\n".join(f"- {t}" for t in helper.TOPICS)
+    topics = helper.topics_text()
     rules = "\n".join(f"{i}. {r}" for i, r in enumerate(DOC_RULES, 1))
     return (HEADER + f"\nTopics to look for:\n{topics}\n\n" + helper.FIELDS + "\nRules:\n" + rules + "\n"
             + f'\nDOCUMENT:\n<document file="{name}">\n{text}\n</document>\n')

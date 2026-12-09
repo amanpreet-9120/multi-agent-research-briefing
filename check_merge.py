@@ -142,6 +142,39 @@ def case_bad_date():
     return "YYYY-MM-DD" in msg and clear, f"error={msg!r}; cli exit={proc.returncode}; cli stderr last line={proc.stderr.strip().splitlines()[-1]!r}"
 
 
+def single_carrier(findings):
+    return merge([ok_result("seaway", findings)])
+
+
+def case_reporting_schedule_vs_period():
+    m = single_carrier([
+        finding("reporting schedule", "within 15 days after each calendar quarter", "seaway_contract.txt", None),
+        finding("performance period", "Q1 2026 (January to March)", "seaway_performance.txt", Q1),
+        # Even if a contract clause is filed under the same topic, it must not be compared with a report.
+        finding("performance period", "per calendar quarter", "seaway_contract.txt", None),
+    ])
+    return m["conflicts_detected"] == [], f"conflicts={m['conflicts_detected']}"
+
+
+def case_fuel_rates_vs_contract():
+    m = merge([ok_result("redcliff", [
+        finding("fuel surcharge", "12% applied to the linehaul charge", "redcliff_rates.txt", None),
+        finding("fuel surcharge", "15% of all linehaul charges", "redcliff_contract.txt", None),
+    ])])
+    c = [x for x in m["conflicts_detected"] if x["topic"] == "fuel surcharge"]
+    srcs = {v["source_file"] for x in c for v in x["values"]}
+    return len(c) == 1 and srcs == {"redcliff_rates.txt", "redcliff_contract.txt"}, f"conflicts={c}"
+
+
+def case_two_performance_periods():
+    m = single_carrier([
+        finding("performance period", "Q4 2025 (October to December)", "seaway_performance.txt", "Q4 2025"),
+        finding("performance period", "Q1 2026 (January to March)", "seaway_performance_q1.txt", Q1),
+    ])
+    c = [x for x in m["conflicts_detected"] if x["topic"] == "performance period"]
+    return len(c) == 1 and len(c[0]["values"]) == 2, f"conflicts={c}"
+
+
 CASES = [
     ("three carriers all Q1 2026 -> no entry", case_all_same),
     ("redcliff Q3 2025, others Q1 2026 -> one entry per topic naming redcliff Q3 2025", case_redcliff_differs),
@@ -152,6 +185,9 @@ CASES = [
     ("freshness: undated finding -> 'age unknown'", case_undated),
     ("freshness: --as-of changes the labels", case_as_of_changes_labels),
     ("freshness: bad date format -> clear error, no crash", case_bad_date),
+    ("conflict: contract reporting schedule vs performance period -> no conflict", case_reporting_schedule_vs_period),
+    ("conflict: fuel surcharge rate sheet vs contract -> conflict", case_fuel_rates_vs_contract),
+    ("conflict: two performance periods from two performance reports -> conflict", case_two_performance_periods),
 ]
 
 

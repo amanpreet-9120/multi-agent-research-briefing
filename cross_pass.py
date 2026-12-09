@@ -160,6 +160,13 @@ def model_step(numbered):
     return structured["issues"], {**helper._meta(result), "wall_seconds": wall}
 
 
+def guarantee_date_overlaps(issues):
+    """Carriers with both a guarantee_vs_performance and a date_inconsistency issue (decided in code)."""
+    def carriers(kind):
+        return {c.lower() for i in issues if i["type"] == kind for c in i["carriers"]}
+    return sorted(carriers("guarantee_vs_performance") & carriers("date_inconsistency"))
+
+
 def check_issue(issue, by_id):
     """Every id exists; every number in the explanation appears in a cited finding's value, evidence
     or period_covered."""
@@ -205,6 +212,7 @@ def run(as_of, dp_path=None):
         "numbered_findings": numbered,
         "code_results": code,
         "model_issues": issues,
+        "guarantee_date_overlaps": guarantee_date_overlaps(issues),
         "model_call": meta,
     }
     out.write_text(json.dumps(record, indent=2))

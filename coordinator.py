@@ -100,6 +100,20 @@ def run_helper(carrier):
     return carrier, {"run_file": saved[-1], "findings": findings, "warnings": data.get("warnings", [])}, None
 
 
+# Topics whose values may be compared across document kinds (e.g. rate sheet against contract).
+CROSS_TYPE_TOPICS = {"fuel surcharge"}
+
+
+DOC_KINDS = ("rates", "contract", "performance", "brochure")
+
+
+def doc_kind(source_file):
+    """Kind of document from its file name: the first known kind word after the carrier name,
+    so seaway_performance.txt and seaway_performance_q1.txt are both "performance"."""
+    parts = (source_file or "").rsplit(".", 1)[0].split("_")
+    return next((p for p in parts[1:] if p in DOC_KINDS), "_".join(parts[1:]) or parts[0])
+
+
 def merge(results):
     """Group findings by topic, then by carrier. Conflicting values stay side by side."""
     by_topic = {}
@@ -129,21 +143,31 @@ def merge(results):
         for c in carriers_ok:
             topic.setdefault(c, [])
 
-    # Flag a conflict only when one carrier has different values for the same topic coming
-    # from DIFFERENT source files. Findings from the same file are parts of one statement.
+    # Flag a conflict only when one carrier has different values for the same topic coming from
+    # DIFFERENT source files of the SAME kind of document (rates, contract, performance, brochure).
+    # A contract clause is never compared with a performance report under one topic. Only the topics
+    # in CROSS_TYPE_TOPICS may be compared across document kinds. Findings from one file are one statement.
     conflicts = []
     for topic, per_carrier in by_topic.items():
         if topic == "marketing claims":
             continue
         for c, entries in per_carrier.items():
             stated = [e for e in entries if e["value"] is not None]
-            if len({e["source_file"] for e in stated}) > 1 and len({e["value"] for e in stated}) > 1:
-                conflicts.append({
-                    "topic": topic,
-                    "carrier": c,
-                    "values": [{"value": e["value"], "source_file": e["source_file"],
-                                "document_date": e["document_date"]} for e in stated],
-                })
+            if topic in CROSS_TYPE_TOPICS:
+                groups = [stated]
+            else:
+                by_kind = {}
+                for e in stated:
+                    by_kind.setdefault(doc_kind(e["source_file"]), []).append(e)
+                groups = list(by_kind.values())
+            for group in groups:
+                if len({e["source_file"] for e in group}) > 1 and len({e["value"] for e in group}) > 1:
+                    conflicts.append({
+                        "topic": topic,
+                        "carrier": c,
+                        "values": [{"value": e["value"], "source_file": e["source_file"],
+                                    "document_date": e["document_date"]} for e in group],
+                    })
 
     merged = {
         "carriers_requested": list(CARRIERS),
@@ -261,6 +285,10 @@ PASSES_INSTRUCTIONS = WRITER_INSTRUCTIONS.replace(
     no more. For each, give its type, carriers and explanation, and its finding ids each with the
     source file shown in "resolved_findings" (e.g. "F042 [seaway_performance.txt]"). Mark any entry
     with "verified": false as unverified. Do not add relationships of your own in that section.
+15. For every carrier listed in "guarantee_date_overlaps" (worked out in code: the carrier has both a
+    guarantee_vs_performance and a date_inconsistency relationship), keep BOTH relationships and say
+    that the guarantee may not cover the whole quarter, because the performance period starts before
+    the contract took effect.
 
 MERGED FINDINGS:""", 1)
 
@@ -368,6 +396,7 @@ def build_passes_merged(cross_record, as_of):
                                for fid in i["finding_ids"]]}
         for i in cross_record["model_issues"]
     ]
+    merged["guarantee_date_overlaps"] = cross_record.get("guarantee_date_overlaps", [])
     return merged
 
 

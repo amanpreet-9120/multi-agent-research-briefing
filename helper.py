@@ -21,21 +21,35 @@ LIBRARY = ROOT / "library"
 RUNS = ROOT / "runs"
 CARRIERS = ("northline", "redcliff", "seaway")
 
-TOPICS = [
-    "base rate per mile",
-    "fuel surcharge",
-    "liftgate fee",
-    "contract term",
-    "contract effective date",
-    "rate schedule effective date",
-    "termination notice",
-    "liability limit per shipment",
-    "on-time guarantee",
-    "on-time performance",
-    "damage rate",
-    "performance period",
-    "marketing claims",
-]
+# One-line definition per topic; shown to the model in every prompt (helper file/--mcp mode, doc_pass).
+TOPIC_DEFINITIONS = {
+    "base rate per mile": "the per-mile linehaul rate; only from rate sheets, unless a contract states it.",
+    "fuel surcharge": "the fuel surcharge rate; from rate sheets, and also from a contract wherever the "
+                      "contract itself states a fuel surcharge.",
+    "liftgate fee": "the charge for liftgate service; only from rate sheets, unless a contract states it.",
+    "contract term": "how long the agreement runs; only from contracts.",
+    "contract effective date": "the date the contract takes effect; ONLY from a contract.",
+    "rate schedule effective date": "the date a rate sheet takes effect; only from rate sheets.",
+    "termination notice": "the notice needed to end the contract; only from contracts.",
+    "liability limit per shipment": "the carrier's maximum liability for loss or damage per shipment; only from contracts.",
+    "on-time guarantee": "the contractual on-time commitment and any remedy if it is missed; only from contracts.",
+    "on-time performance": "the actual measured on-time result; only from performance reports, plus brochure "
+                           "claims (value marked as a marketing claim).",
+    "damage rate": "the actual measured damage result; only from performance reports, plus brochure claims "
+                   "(value marked as a marketing claim).",
+    "performance period": "the period a performance figure covers (for example Q1 2026); ONLY from a performance "
+                          "report. A reporting schedule or frequency (for example \"report within 15 days after "
+                          "each quarter\") is NOT a performance period.",
+    "reporting schedule": "how often and when performance reports are delivered; from contracts.",
+    "marketing claims": "promotional statements; from brochures.",
+}
+TOPICS = list(TOPIC_DEFINITIONS)
+
+
+def topics_text():
+    """The topic list for prompts: one line per topic with its definition."""
+    return "\n".join(f"- {t}: {d}" for t, d in TOPIC_DEFINITIONS.items())
+
 
 SCHEMA = {
     "type": "object",
@@ -142,7 +156,7 @@ def build_prompt(docs):
     blocks = "\n\n".join(
         f'<document file="{name}">\n{text}\n</document>' for name, text in docs.items()
     )
-    topics = "\n".join(f"- {t}" for t in TOPICS)
+    topics = topics_text()
     return INSTRUCTIONS.format(topics=topics, documents=blocks)
 
 
@@ -174,7 +188,7 @@ def _meta(result):
 
 
 def build_mcp_prompt(carrier):
-    topics = "\n".join(f"- {t}" for t in TOPICS)
+    topics = topics_text()
     return MCP_INSTRUCTIONS.format(carrier=carrier, topics=topics)
 
 
