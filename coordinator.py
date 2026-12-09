@@ -115,6 +115,7 @@ def merge(results):
                 "document_date": f.get("document_date"),
                 "period_covered": f.get("period_covered"),
                 "verified": f.get("verified"),
+                **({"id": f["id"]} if "id" in f else {}),  # carried through for cross_pass.py
             }
             by_topic.setdefault(f["topic"], {}).setdefault(carrier, []).append(entry)
 

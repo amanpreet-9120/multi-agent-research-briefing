@@ -72,38 +72,51 @@ which documents exist, then read_document and/or search_documents to fetch what 
 Only use documents whose carrier is "{carrier}". Read every one of them before answering.
 """
 
-SHARED = """
-Topics to look for:
-{topics}
-
-For each finding return: topic, value, evidence, source_file, document_date, period_covered.
+FIELDS = """For each finding return: topic, value, evidence, source_file, document_date, period_covered.
 - evidence: an EXACT quote copied character-for-character from the document (no paraphrase, no ellipsis).
 - source_file: the file name the quote comes from.
 - document_date: the date printed in that document, exactly as written, or null if the document is undated.
 - period_covered: the period the figure covers, written exactly as the document states it
   (for example "Q1 2026 (January to March)"), or null.
-
-Rules:
-1. Use only what the documents state. Never fill a gap from general knowledge or assumptions.
-2. If the same topic appears in two documents with different values, return BOTH as separate
-   findings. Do not choose between them or reconcile them.
-3. If a topic is not stated in any document, return one finding for it with value null,
-   evidence null, source_file null and document_date null.
-4. For "marketing claims", return one finding per distinct promotional claim you find.
-5. A term and its remedy in the same clause (for example an on-time guarantee and the credit paid
-   if it is missed) go in ONE finding, not two: put both in the value, and quote the clause as evidence.
-6. If a marketing claim states a figure for one of the topics above (for example an on-time
-   percentage), return it under "marketing claims" AND as a separate finding under that topic.
-7. period_covered is the period the figure COVERS, not the date the document was issued or signed.
-   Never work it out from the issue date or any other date.
-8. Only performance figures (on-time performance, damage rate) and marketing figures get a
-   period_covered. Rates and contract terms always have period_covered null. If the document states
-   no period for the figure, period_covered is null. Do not guess a period for a marketing claim.
-9. Keep document_date as the date printed on the document; it is separate from period_covered.
-10. "contract effective date" comes ONLY from a contract document. A rate schedule's own effective
-   date is not a contract effective date: never return it under "contract effective date"; return it
-   under "rate schedule effective date" instead.
 """
+
+# Rule texts by name, so other passes (doc_pass.py) can reuse a subset. Numbers are added in order.
+RULES = {
+    "only_stated": "Use only what the documents state. Never fill a gap from general knowledge or assumptions.",
+    "keep_both": """If the same topic appears in two documents with different values, return BOTH as separate
+   findings. Do not choose between them or reconcile them.""",
+    "null_for_gaps": """If a topic is not stated in any document, return one finding for it with value null,
+   evidence null, source_file null and document_date null.""",
+    "one_per_claim": 'For "marketing claims", return one finding per distinct promotional claim you find.',
+    "term_and_remedy": """A term and its remedy in the same clause (for example an on-time guarantee and the credit paid
+   if it is missed) go in ONE finding, not two: put both in the value, and quote the clause as evidence.""",
+    "claim_figure_under_topic": """If a marketing claim states a figure for one of the topics above (for example an on-time
+   percentage), return it under "marketing claims" AND as a separate finding under that topic.""",
+    "period_not_issue_date": """period_covered is the period the figure COVERS, not the date the document was issued or signed.
+   Never work it out from the issue date or any other date.""",
+    "period_only_perf": """Only performance figures (on-time performance, damage rate) and marketing figures get a
+   period_covered. Rates and contract terms always have period_covered null. If the document states
+   no period for the figure, period_covered is null. Do not guess a period for a marketing claim.""",
+    "document_date_separate": "Keep document_date as the date printed on the document; it is separate from period_covered.",
+    "effective_date_contract_only": """"contract effective date" comes ONLY from a contract document. A rate schedule's own effective
+   date is not a contract effective date: never return it under "contract effective date"; return it
+   under "rate schedule effective date" instead.""",
+}
+HELPER_RULES = list(RULES)
+
+
+def rules_text(names):
+    """Numbered rule block built from RULES, in the order given."""
+    return "\n".join(f"{i}. {RULES[n]}" for i, n in enumerate(names, 1)) + "\n"
+
+
+SHARED = """
+Topics to look for:
+{topics}
+
+""" + FIELDS + """
+Rules:
+""" + rules_text(HELPER_RULES)
 
 INSTRUCTIONS = FILE_HEADER + SHARED + """
 DOCUMENTS:
