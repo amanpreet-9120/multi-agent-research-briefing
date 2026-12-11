@@ -317,6 +317,12 @@ PASSES_INSTRUCTIONS = WRITER_INSTRUCTIONS.replace(
     Conflicts are only for entries in conflicts_detected.
 20. If any document failed, the Summary must include one sentence saying the briefing is partial and
     naming each failed document by file name.
+21. For every entry in coverage.unconfirmed_figures, wherever that carrier's topic value appears (the
+    Summary, the comparison table and elsewhere), write the value followed by
+    "(unconfirmed: <failed file> failed, so it could not be cross-checked)" using its failed_files.
+    In "Coverage and limits", in addition to the lists of rule 16, list every coverage.unconfirmed_figures
+    entry (carrier, topic, value [source_file], and the failed file that would have cross-checked it).
+    Never label any other figure unconfirmed.
 
 MERGED FINDINGS:""", 1)
 
@@ -487,9 +493,16 @@ def coverage(dp_record, merged, statuses=None):
         incomplete.append({"comparison": "period comparison", "carrier": None, "topic": None,
                            "failed_files": perf_bad,
                            "reason": f"period comparison across carriers is incomplete: {', '.join(perf_bad)} failed"})
+    # A figure that survived (its own document was read) for a carrier and topic whose conflict check is
+    # incomplete could not be cross-checked against the failed document: one entry per surviving value.
+    unconfirmed = [{"carrier": i["carrier"], "topic": i["topic"], "value": e["value"],
+                    "source_file": e.get("source_file"), "failed_files": i["failed_files"]}
+                   for i in incomplete if i["comparison"] == "conflict check"
+                   for e in by_topic.get(i["topic"], {}).get(i["carrier"], []) if e.get("value") is not None]
     return {"documents_total": len(statuses), "documents_read": len(statuses) - len(failed),
             "failed_documents": failed_documents, "could_not_be_checked": unchecked,
-            "not_found": not_found, "incomplete_comparisons": incomplete}
+            "not_found": not_found, "incomplete_comparisons": incomplete,
+            "unconfirmed_figures": unconfirmed}
 
 
 def main_passes(as_of, docpass_run=None):
