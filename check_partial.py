@@ -2,6 +2,7 @@
 """Check a PARTIAL passes briefing: a run where redcliff_contract.txt failed with a permission error.
 
 Usage: python3 check_partial.py [briefing.md]   (default: newest runs/*-passes-briefing.md)
+       python3 check_partial.py --self-test        (check (c) on hand-written lines, no briefing)
 
 The key is written by hand from the documents. These are plain string checks; they cannot judge
 wording or meaning. Exits non-zero on any failure.
@@ -20,6 +21,7 @@ from check_briefing import any_block, any_line, sections
 ROOT = Path(__file__).resolve().parent
 FAILED = "redcliff_contract.txt"
 ONLY_IN_FAILED = ["$50,000", "30 days", "15%"]  # facts only the failed contract states
+CARRIERS = ("northline", "redcliff", "seaway")
 UNCONFIRMED = "12%"  # Redcliff fuel surcharge from redcliff_rates.txt; its cross-check source failed
 FIGURE = re.compile(r"\$[\d,]+(?:\.\d+)?|\d+(?:\.\d+)?%")
 
@@ -32,10 +34,13 @@ def unlabelled_lines(text, figure):
 def wrongly_unconfirmed(text):
     """Lines where 'unconfirmed' labels something other than the Redcliff fuel surcharge: the nearest
     figure before the word must be 12%; with no figure before it, the line must name Redcliff and fuel;
-    a table row must be the Redcliff fuel surcharge row."""
+    a table row must be the Redcliff fuel surcharge row. Lines with no figure that name no carrier
+    (headings such as "Unconfirmed figures:") label nothing and are skipped."""
     bad = []
     for line in text.splitlines():
         low = line.lower()
+        if not FIGURE.search(line) and not any(c in low for c in CARRIERS):
+            continue
         for m in re.finditer("unconfirmed", low):
             before = FIGURE.findall(line[:m.start()])
             if line.lstrip().startswith("|"):
@@ -50,7 +55,30 @@ def wrongly_unconfirmed(text):
     return bad
 
 
+def self_test():
+    """Check (c) on hand-written lines: a heading no longer fails; a wrong figure still does."""
+    cases = [
+        ("Unconfirmed figures:", []),
+        ("### Unconfirmed figures", []),
+        ("- Redcliff, fuel surcharge: 12% (unconfirmed: redcliff_contract.txt failed, so it could not be "
+         "cross-checked) [redcliff_rates.txt]", []),
+        ("Seaway 93.5% (unconfirmed: redcliff_contract.txt failed, so it could not be cross-checked)",
+         ["Seaway 93.5% (unconfirmed: redcliff_contract.txt failed, so it could not be cross-checked)"]),
+        ("Seaway on-time is unconfirmed", ["Seaway on-time is unconfirmed"]),
+    ]
+    failed = 0
+    for line, want in cases:
+        got = wrongly_unconfirmed(line)
+        ok = got == want
+        failed += not ok
+        print(f"{'PASS' if ok else 'FAIL'}  (c) {'flags' if want else 'accepts'}: {line[:90]}")
+    print(f"\n{len(cases) - failed}/{len(cases)} self-test cases passed")
+    sys.exit(1 if failed else 0)
+
+
 def main():
+    if sys.argv[1:] == ["--self-test"]:
+        self_test()
     if len(sys.argv) > 1:
         path = Path(sys.argv[1])
     else:

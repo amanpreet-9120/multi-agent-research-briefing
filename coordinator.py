@@ -322,6 +322,9 @@ PASSES_INSTRUCTIONS = WRITER_INSTRUCTIONS.replace(
     "(unconfirmed: <failed file> failed, so it could not be cross-checked)" using its failed_files.
     In "Coverage and limits", in addition to the lists of rule 16, list every coverage.unconfirmed_figures
     entry (carrier, topic, value [source_file], and the failed file that would have cross-checked it).
+    Each such list entry is one line, and that same line must contain the value followed by
+    "(unconfirmed: <failed file> failed, so it could not be cross-checked)", even when the entry sits
+    under a heading such as "Unconfirmed figures"; a heading does not replace the label on the line.
     Never label any other figure unconfirmed.
 
 MERGED FINDINGS:""", 1)
