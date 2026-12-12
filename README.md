@@ -91,7 +91,7 @@ Each prints its passed/total count.
 ## Run the coordinator (uses Claude)
 
 1. Create a virtual environment and install the `mcp` Python package: `python3 -m venv .venv && .venv/bin/pip install mcp`.
-2. Copy `mcp_sources.example.json` to `mcp_sources.json` and replace `/path/to/project-4-research` with the full
+2. Copy `mcp_sources.example.json` to `mcp_sources.json` and replace `/path/to/multi-agent-research-briefing` with the full
    path to this folder. That file is ignored by git because the paths are machine-specific.
 3. Install and log in to Claude Code, then run `python3 coordinator.py --passes` from this folder. Output goes to `runs/`.
 
@@ -101,3 +101,8 @@ Model runs call `claude -p`, so they use your Claude login or plan.
 
 - Fictional data, a small library of documents and single runs. The checks were written by the same author as
   the pipeline, and one check was changed after seeing a failure.
+
+## Built by
+
+Amanpreet. Questions or a similar project in mind: [github.com/amanpreet-9120](https://github.com/amanpreet-9120).
+Licensed under the MIT License (see `LICENSE`).
