@@ -14,6 +14,25 @@ labelled as unconfirmed instead of stated as facts. A 16-point automatic check o
 16, after a first version scored 13 of 16 and the writer's rule and one of the checks were fixed. The
 no-failure briefing passes 10 of 10. All carriers, prices and documents are invented.
 
+## Where this applies
+
+Any comparison built from many documents of uneven quality:
+
+- **Procurement and vendor selection:** rates, contracts and performance reports from several suppliers, side by side.
+- **Market and competitor research:** pulling findings from reports of different ages.
+- **Due diligence:** a briefing that clearly separates confirmed facts from figures that could not be checked.
+
+The same structure carries over: one agent per source, merging and freshness checks in code, failures recorded, and unconfirmed figures labelled instead of guessed.
+
+## What production would add
+
+- Real sources: live databases, web pages and PDFs, not a fixed fictional library.
+- Access control, so each user only sees the sources they are allowed to see.
+- Many more runs on varied document sets, and tests written by someone other than the builder.
+- Source citations in the briefing, so each figure links to where it came from.
+- Handling for conflicting figures that goes further than flagging them.
+- Cost and time limits per run, and alerts when a source starts failing.
+
 ## How it works
 
 - **Hub and spoke:** `coordinator.py` runs one helper per carrier in parallel; helpers never talk to each other.
