@@ -52,6 +52,37 @@ flowchart LR
   kept apart from "could not be checked".
 - **Unconfirmed figures** are labelled in the briefing instead of being presented as facts.
 
+## Sample: part of a briefing when a source failed
+
+A test run deliberately made `redcliff_contract.txt` fail with a permission error. The briefing (all data
+invented) opens with what could not be checked, then marks the figure that depended on it:
+
+```
+## Coverage and limits
+
+Failed documents
+- redcliff_contract.txt. Category: permission. Attempts: 1.
+
+Incomplete comparisons
+- conflict check for redcliff fuel surcharge is incomplete: redcliff_contract.txt failed
+
+Unconfirmed figures
+- Redcliff, fuel surcharge: 12% applied to the linehaul charge [redcliff_rates.txt]
+  (unconfirmed: redcliff_contract.txt failed, so it could not be cross-checked).
+```
+
+And in the comparison table:
+
+| Topic | Carrier | Value [source file] | Freshness |
+|---|---|---|---|
+| Termination notice | Redcliff | could not be checked: redcliff_contract.txt failed | n/a (no finding) |
+| Liability limit per shipment | Seaway | not found in the documents | n/a (no finding) |
+| On-time performance | Redcliff | 91.0%, Q3 2025 [redcliff_performance.txt] | stale (2025-10-12) |
+| On-time performance | Seaway | Over 99% on-time delivery (marketing claim) [seaway_brochure.txt] | age unknown (undated) |
+
+"Could not be checked" (the source failed) and "not found" (the source was read and says nothing) are kept
+apart, and a stale or undated figure is labelled instead of being mixed in with current ones.
+
 ## Run the checks (no model calls, no cost)
 
 ```
