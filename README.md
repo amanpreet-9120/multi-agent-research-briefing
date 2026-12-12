@@ -1,5 +1,7 @@
 # Multi-agent research briefing
 
+![Architecture: source server, one helper per carrier, merge in code, one writer](docs/architecture.svg)
+
 **The problem.** Comparing suppliers means reading many documents, some out of date, some unreadable, some
 contradicting each other. A model asked to summarise them in one go will quietly fill the gaps, and the reader
 cannot tell a checked fact from a guess.
@@ -34,15 +36,6 @@ The same structure carries over: one agent per source, merging and freshness che
 - Cost and time limits per run, and alerts when a source starts failing.
 
 ## How it works
-
-```mermaid
-flowchart LR
-    S["Source server<br/>read-only"] --> H["Helpers<br/>one per carrier"]
-    H --> M["Merge<br/>freshness, periods"]
-    M --> W["Writer<br/>sees merged facts"]
-    W --> B["Briefing<br/>unconfirmed labelled"]
-    H -.-> F["Failure noted<br/>could not be checked"]
-```
 
 - **Hub and spoke:** `coordinator.py` runs one helper per carrier in parallel; helpers never talk to each other.
 - **Read-only MCP source server** (`sources_server.py`) that serves only the files in `library/`.
