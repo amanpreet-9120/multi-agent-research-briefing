@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "sources": {
+      "command": "/path/to/project-4-research/.venv/bin/python",
+      "args": [
+        "/path/to/project-4-research/sources_server.py"
+      ]
+    }
+  }
+}

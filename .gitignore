@@ -2,3 +2,6 @@ __pycache__/
 *.pyc
 runs/
 .venv/
+
+# Machine-specific MCP config (copy mcp_sources.example.json and edit the paths)
+mcp_sources.json
