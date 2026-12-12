@@ -35,6 +35,15 @@ The same structure carries over: one agent per source, merging and freshness che
 
 ## How it works
 
+```mermaid
+flowchart LR
+    S["Source server<br/>read-only"] --> H["Helpers<br/>one per carrier"]
+    H --> M["Merge<br/>freshness, periods"]
+    M --> W["Writer<br/>sees merged facts"]
+    W --> B["Briefing<br/>unconfirmed labelled"]
+    H -.-> F["Failure noted<br/>could not be checked"]
+```
+
 - **Hub and spoke:** `coordinator.py` runs one helper per carrier in parallel; helpers never talk to each other.
 - **Read-only MCP source server** (`sources_server.py`) that serves only the files in `library/`.
 - **Merging, freshness and comparability in code.** A document is fresh up to 90 days old, ageing from 91 to
